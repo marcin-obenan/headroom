@@ -16,6 +16,8 @@ paths = [
   '''(^|/)tests/''',
   '''(^|/)benchmarks/''',
   '''crates/.*/(tests|benches)/''',
+  '''(^|/)headroom/.*/__pycache__/''',
+  '''(^|/)\.venv-security/''',
 ]
 # Verified non-secret strings that appear in production source. Kept narrow
 # (exact tokens) so a genuine secret in these files would still be caught.

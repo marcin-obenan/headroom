@@ -293,7 +293,7 @@ class TestStatsEndpointTelemetryFlag:
         assert data["anon_telemetry_shipping"] is False
 
     async def test_stats_includes_anon_telemetry_shipping_false(self, monkeypatch):
-        monkeypatch.setenv("HEADROOM_TELEMETRY", "off")
+        monkeypatch.delenv("HEADROOM_TELEMETRY", raising=False)
         from headroom.proxy.server import ProxyConfig, create_app
 
         app = create_app(

@@ -7,6 +7,7 @@ from typing import Any, cast
 
 from headroom.providers.codex import resolve_codex_routing
 from headroom.providers.codex.endpoints import CHATGPT_BACKEND_API_URL
+from headroom.providers.registry import _validated_custom_upstream_base_url
 from headroom.providers.vertex import vertex_target_for_location as _vertex_target_for_location
 
 LEGACY_API_TARGET_ATTRS: dict[str, str] = {
@@ -39,6 +40,12 @@ def select_passthrough_base_url(proxy: Any, headers: Mapping[str, str]) -> str:
     if headers.get("api-key"):
         azure_base = headers.get("x-headroom-base-url", "")
         if azure_base:
-            return azure_base.rstrip("/")
+            # Never forward to an operator-unapproved host (SSRF guard).
+            config = getattr(proxy, "config", None)
+            return _validated_custom_upstream_base_url(
+                azure_base,
+                enabled=bool(getattr(config, "custom_upstream_header_enabled", False)),
+                allowed_hosts=tuple(getattr(config, "custom_upstream_allowed_hosts", ()) or ()),
+            )
     provider_name = proxy.provider_runtime.model_metadata_provider(headers)
     return api_target(proxy, provider_name)

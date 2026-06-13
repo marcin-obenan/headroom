@@ -11,6 +11,8 @@ from fastapi import Request
 from fastapi.responses import Response
 from starlette.requests import ClientDisconnect
 
+from headroom.proxy.helpers import _read_limited_request_body
+
 logger = logging.getLogger("headroom.providers.openai.responses")
 
 
@@ -84,10 +86,12 @@ async def handle_openai_responses_subpath(
     """Forward a Responses API subpath request to the configured OpenAI upstream."""
     url = openai_responses_subpath_url(api_base_url, sub_path, request.url.query)
     try:
-        body = await request.body()
+        body = await _read_limited_request_body(request)
     except ClientDisconnect:
         logger.debug("Client disconnected during body read for codex responses passthrough")
         return Response(status_code=204)
+    except ValueError as exc:
+        return Response(content=str(exc), status_code=413)
     try:
         resp = await http_client.request(
             request.method,

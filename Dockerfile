@@ -142,7 +142,8 @@ PY
 # startup check on every restart. Run from /tmp so cwd doesn't shadow
 # site-packages with /build/headroom/ (which has no _core.so since
 # maturin installed the .so into site-packages).
-RUN cd /tmp && python -c "from headroom._core import DiffCompressor, SmartCrusher; \
+WORKDIR /tmp
+RUN python -c "from headroom._core import DiffCompressor, SmartCrusher; \
     print(f'build-stage rust core verify OK: {DiffCompressor.__name__}, {SmartCrusher.__name__}')"
 
 # Build the native Rust reverse proxy binary and stage it for the runtime
@@ -204,7 +205,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
 ENTRYPOINT ["headroom", "proxy"]
 CMD ["--host", "0.0.0.0", "--port", "8787"]
 
-FROM ${DISTROLESS_IMAGE} AS runtime-slim
+FROM gcr.io/distroless/python3-debian13:nonroot AS runtime-slim
 
 ARG RUNTIME_USER=nonroot
 ARG PYTHON_SITE_PACKAGES

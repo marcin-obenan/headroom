@@ -1,9 +1,10 @@
 name: Security
 
 # Security gate: dependency vulnerability scanning (SCA), static analysis
-# (CodeQL/SAST), and secret scanning. Runs on every PR to main, on push to
-# main, weekly (to catch newly-disclosed CVEs without a code change), and on
-# demand. Each job is an independent required check.
+# (CodeQL/SAST), secret scanning, and filesystem vuln/misconfig scanning.
+# Runs on every PR to main, on push to main, weekly (to catch newly-disclosed
+# CVEs without a code change), and on demand. Each job is an independent
+# required check.
 
 on:
   push:
@@ -82,14 +83,17 @@ jobs:
         with:
           category: "/language:${{ matrix.language }}"
 
-  # ---- Secret scanning -------------------------------------------------
+  # ---- Secret scanning + filesystem vuln/misconfig scan -----------------
   # Uses the gitleaks BINARY (MIT-licensed, no key) instead of
   # gitleaks-action, which requires a paid GITLEAKS_LICENSE for organization
   # repos. On PRs we scan only the PR's commits so pre-existing history can't
   # block a PR; on push/schedule we scan the working tree. Config + allowlist
-  # live in .gitleaks.toml at the repo root (auto-loaded).
+  # live in .gitleaks.toml at the repo root (auto-loaded). Trivy runs
+  # alongside as a filesystem vuln/misconfig scan (distinct signal from
+  # pip-audit's dependency-only scope), ignoring findings listed in
+  # .trivyignore.
   secret-scan:
-    name: Secret scan (gitleaks)
+    name: Secret scan (gitleaks) + filesystem scan (trivy)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -118,3 +122,13 @@ jobs:
             echo "Scanning working tree"
             gitleaks detect --source . --no-git --redact --no-banner
           fi
+
+      - name: Vulnerability and config scan
+        uses: aquasecurity/trivy-action@0.33.1
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,misconfig
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignorefile: .trivyignore

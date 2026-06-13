@@ -3281,6 +3281,36 @@ class OpenAIHandlerMixin:
         # Token counting (offloaded off the event loop — GH #1701)
         tokenizer, original_tokens = await self._count_tokens_offloaded(model, messages)
 
+        # Context Guard (ai-rules#79): estimate raw input + apply policy BEFORE
+        # compression. Block path never calls upstream. Never raises.
+        _cg_raw = getattr(self.config, "context_guard", None)
+        if _cg_raw:
+            from headroom.proxy.context_guard.integration import (
+                guard_request,
+                override_from_headers,
+            )
+
+            _cg = guard_request(
+                raw_config=_cg_raw,
+                body=body,
+                provider="openai",
+                client=client or "codex",
+                run_id=str(request_id),
+                override=override_from_headers(request.headers),
+            )
+            if _cg.blocked:
+                from fastapi.responses import JSONResponse as _CGJSONResp
+
+                if _cg.metrics:
+                    logger.warning(
+                        "Context guard BLOCK metrics: %s",
+                        _cg.metrics,
+                    )
+                logger.warning(f"[{request_id}] Context guard BLOCK: {_cg.reason_codes}")
+                return _CGJSONResp(status_code=413, content=_cg.machine_error)
+            if _cg.warnings:
+                logger.info(f"[{request_id}] Context guard: {_cg.warnings}")
+
         # Hook: pre_compress
         _hook_biases = None
         if self.config.hooks:
@@ -6425,20 +6455,29 @@ class OpenAIHandlerMixin:
             client_subprotocols,
         )
 
-        # Ensure Authorization header is present — fall back to OPENAI_API_KEY env var.
-        # Safety net for clients that don't forward auth headers via WebSocket upgrade.
+        # Ensure Authorization header is present — fall back to OPENAI_API_KEY env var
+        # only for trusted local callers. Without this guard, a LAN client could
+        # drive env-backed credentials if the proxy was accidentally bound to a
+        # non-loopback interface.
         # Resolved AFTER apply_copilot_api_auth (moved earlier, see below) so a
         # real client-supplied Copilot credential is never mistaken for, or
         # clobbered by, this unrelated OpenAI-key fallback.
         if not any(k.lower() == "authorization" for k in upstream_headers):
-            api_key = os.environ.get("OPENAI_API_KEY")
+            from headroom.proxy.local_security import connection_client_is_loopback
+
+            api_key = (
+                os.environ.get("OPENAI_API_KEY")
+                if connection_client_is_loopback(websocket)
+                or not getattr(self.config, "local_control_guard_enabled", True)
+                else None
+            )
             if api_key:
                 upstream_headers["Authorization"] = f"Bearer {api_key}"
                 logger.debug(f"[{request_id}] WS: injected Authorization from OPENAI_API_KEY env")
             else:
                 logger.warning(
                     f"[{request_id}] WS: no Authorization header from client and "
-                    f"OPENAI_API_KEY not set — upstream will likely reject"
+                    f"no trusted local OPENAI_API_KEY fallback — upstream will likely reject"
                 )
 
         # Ensure the required beta header is present — OpenAI returns 500 without it.
@@ -9562,11 +9601,15 @@ class OpenAIHandlerMixin:
 
         from starlette.requests import ClientDisconnect
 
+        from headroom.proxy.helpers import _read_limited_request_body
+
         try:
-            body = await request.body()
+            body = await _read_limited_request_body(request)
         except ClientDisconnect:
             logger.debug("Client disconnected during body read for passthrough")
             return Response(status_code=204)
+        except ValueError as exc:
+            return Response(content=str(exc), status_code=413)
 
         # Hermes owns its scoped coding-agent protocols; keep that adapter out of
         # the generic OpenAI passthrough handler.

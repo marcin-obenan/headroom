@@ -419,11 +419,15 @@ class BatchHandlerMixin:
         if body is None:
             from starlette.requests import ClientDisconnect
 
+            from headroom.proxy.helpers import _read_limited_request_body
+
             try:
-                body_content = await request.body()
+                body_content = await _read_limited_request_body(request)
             except ClientDisconnect:
                 logger.debug("Client disconnected during body read for google batch passthrough")
                 return Response(status_code=204)
+            except ValueError as exc:
+                return Response(content=str(exc), status_code=413)
             outbound_source = "passthrough"
             body_mutated = False
         else:
@@ -534,11 +538,15 @@ class BatchHandlerMixin:
 
         from starlette.requests import ClientDisconnect
 
+        from headroom.proxy.helpers import _read_limited_request_body
+
         try:
-            body = await request.body()
+            body = await _read_limited_request_body(request)
         except ClientDisconnect:
             logger.debug("Client disconnected during body read for gemini passthrough")
             return Response(status_code=204)
+        except ValueError as exc:
+            return Response(content=str(exc), status_code=413)
 
         response = await self.http_client.request(  # type: ignore[union-attr]
             method=request.method,

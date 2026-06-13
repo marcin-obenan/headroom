@@ -1438,7 +1438,7 @@ def proxy(
         backend_section = f"""
 IMPORTANT for {provider_config.display_name} users:
   1. Set credentials: {env_vars_str}
-  2. Set a dummy Anthropic key: ANTHROPIC_API_KEY="sk-ant-dummy"
+  2. Set a dummy Anthropic key: ANTHROPIC_API_KEY="not-a-real-key"
      (Headroom ignores this - it uses your {provider_config.display_name} credentials)
   3. Set base URL: ANTHROPIC_BASE_URL=http://{config.host}:{config.port}"""
         if provider_config.model_format_hint:

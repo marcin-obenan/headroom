@@ -4,9 +4,10 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 
-from fastapi import FastAPI, Request, WebSocket
+from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.responses import Response
 
 from headroom.providers.cloudcode import normalize_cloudcode_passthrough_path
@@ -63,12 +64,55 @@ from headroom.providers.vertex import (
     vertex_anthropic_target,
     vertex_publisher_provider_name,
 )
+from headroom.providers.registry import _validated_custom_upstream_base_url
+from headroom.proxy.local_security import (
+    close_websocket_if_local_guard_rejects,
+    default_loopback_origins,
+)
 from headroom.proxy.passthrough import (
     custom_base_passthrough_telemetry as _custom_base_passthrough_telemetry,
 )
 from headroom.proxy.request_scope import normalize_request_path
 
 logger = logging.getLogger("headroom.proxy.routes")
+
+
+def _configured_custom_base_url(proxy: Any, raw_base_url: str) -> str:
+    """Validate an ``x-headroom-base-url`` override against the operator allowlist."""
+    config = getattr(proxy, "config", None)
+    try:
+        return _validated_custom_upstream_base_url(
+            raw_base_url,
+            enabled=bool(getattr(config, "custom_upstream_header_enabled", False)),
+            allowed_hosts=tuple(getattr(config, "custom_upstream_allowed_hosts", ()) or ()),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+def _custom_base_from_headers(proxy: Any, headers: Mapping[str, str]) -> str | None:
+    raw_base_url = headers.get("x-headroom-base-url")
+    if not raw_base_url or not raw_base_url.strip():
+        return None
+    return _configured_custom_base_url(proxy, raw_base_url)
+
+
+def _cors_allowed_origins(proxy: Any) -> list[str]:
+    config = getattr(proxy, "config", None)
+    configured = getattr(config, "cors_allowed_origins", None) or []
+    if configured:
+        return list(configured)
+    port = int(getattr(config, "port", 8787))
+    return default_loopback_origins(port)
+
+
+async def _reject_websocket_if_needed(proxy: Any, websocket: WebSocket) -> bool:
+    config = getattr(proxy, "config", None)
+    return await close_websocket_if_local_guard_rejects(
+        websocket,
+        enabled=bool(getattr(config, "local_control_guard_enabled", True)),
+        allowed_origins=_cors_allowed_origins(proxy),
+    )
 
 
 async def _handle_chatgpt_codex_alpha_search(request: Request, proxy: Any) -> Response | None:
@@ -163,6 +207,8 @@ def _register_openai_responses_root_route(app: FastAPI, proxy: Any, path: str) -
 
 def _register_openai_responses_websocket_route(app: FastAPI, proxy: Any, path: str) -> None:
     async def openai_responses_ws(websocket: WebSocket):
+        if await _reject_websocket_if_needed(proxy, websocket):
+            return
         await proxy.handle_openai_responses_ws(websocket)
 
     openai_responses_ws.__name__ = path.strip("/").replace("/", "_").replace("-", "_") + "_ws"
@@ -214,6 +260,8 @@ def _register_codex_live_routes(app: FastAPI, proxy: Any) -> None:
 
         def register_websocket_route(route_path: str) -> None:
             async def codex_live_websocket(websocket: WebSocket):
+                if await _reject_websocket_if_needed(proxy, websocket):
+                    return
                 await handle_codex_live_websocket(
                     websocket,
                     proxy,
@@ -264,11 +312,9 @@ def register_provider_routes(app: FastAPI, proxy: Any) -> None:
         # Anthropic Messages wire format but authenticate against a
         # non-Anthropic gateway route correctly, consistent with the
         # OpenAI-compatible and generic passthrough routes.
-        custom_base = request.headers.get("x-headroom-base-url", "").strip()
+        custom_base = _custom_base_from_headers(proxy, request.headers)
         if custom_base:
-            return await proxy.handle_anthropic_messages(
-                request, upstream_base_url=custom_base.rstrip("/")
-            )
+            return await proxy.handle_anthropic_messages(request, upstream_base_url=custom_base)
         return await proxy.handle_anthropic_messages(request)
 
     @app.post("/anthropic/v1/messages")
@@ -504,9 +550,9 @@ def register_provider_routes(app: FastAPI, proxy: Any) -> None:
 
     @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE", "HEAD"])
     async def passthrough(request: Request, path: str):
-        custom_base = request.headers.get("x-headroom-base-url")
+        custom_base = _custom_base_from_headers(proxy, request.headers)
         if custom_base:
-            base_url = custom_base.rstrip("/")
+            base_url = custom_base
             endpoint_name, provider_name = _custom_base_passthrough_telemetry(
                 request.method,
                 path,

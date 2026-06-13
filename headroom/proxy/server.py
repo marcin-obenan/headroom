@@ -137,10 +137,15 @@ from headroom.proxy.helpers import (
     _get_image_compressor,  # noqa: F401
     _read_request_json,  # noqa: F401
     _setup_file_logging,  # noqa: F401
+    hash_query_for_log,
     is_anthropic_auth,  # noqa: F401
     jitter_delay_ms,
     resolve_display_provider,
     retry_after_ms,
+)
+from headroom.proxy.local_security import (
+    default_loopback_origins,
+    local_proxy_guard_response,
 )
 from headroom.proxy.loop_callback_failure_policy import is_known_websocket_callback_failure
 from headroom.proxy.loopback_guard import is_loopback_host
@@ -2503,6 +2508,22 @@ def create_app(config: ProxyConfig | None = None) -> FastAPI:
             "(telemetry, update check, license reporter, HuggingFace downloads)"
         )
 
+    # Context Guard (ai-rules#79): load the raw contextGuard config (user + repo
+    # files + env) once at startup unless already provided. None keeps the guard
+    # fully off so the request path is unchanged by default. A malformed config
+    # must NOT take the whole proxy down — log loudly and run with the guard off.
+    if config.context_guard is None:
+        from headroom.proxy.context_guard.config import (
+            ContextGuardConfigError,
+            load_raw_config,
+        )
+
+        try:
+            config.context_guard = load_raw_config()
+        except ContextGuardConfigError as exc:
+            logger.error("Invalid context-guard config — running with the guard DISABLED: %s", exc)
+            config.context_guard = None
+
     proxy = HeadroomProxy(config)
 
     # cc-switch reconciler (opt-in: HEADROOM_CC_SWITCH_RECONCILE=1).
@@ -3071,6 +3092,8 @@ def create_app(config: ProxyConfig | None = None) -> FastAPI:
             }
         return payload
 
+    cors_allowed_origins = config.cors_allowed_origins or default_loopback_origins(config.port)
+
     # ---------------------------------------------------------------------------
     # Upstream connectivity check — cached to avoid hammering the upstream on
     # every /readyz poll.  Set HEADROOM_SKIP_UPSTREAM_CHECK=1 to opt out (e.g.
@@ -3135,32 +3158,14 @@ def create_app(config: ProxyConfig | None = None) -> FastAPI:
                 _upstream_check_cache["error"] = str(exc)
             _upstream_check_cache["expires_at"] = time.monotonic() + _UPSTREAM_CHECK_TTL
 
-    # CORS: scoped to localhost by default. The old wildcard origin combined
-    # with allow_credentials=True let any web page the user had open read the
-    # proxy's content endpoints (e.g. /v1/retrieve returns raw, uncompressed
-    # tool outputs) via a cross-origin fetch to 127.0.0.1 (CWE-346).
-    #
-    # The default matches any loopback origin on any port via a regex, so it
-    # works regardless of the --port the proxy was started on without the app
-    # needing to know its own bound port (the port lives in the CLI/uvicorn
-    # layer, not in ProxyConfig). Set HEADROOM_CORS_ORIGINS (comma-separated)
-    # to pin an explicit allowlist for Docker or remote-dashboard deployments;
-    # "*" restores the old wildcard behaviour if the operator accepts the risk.
-    _default_loopback_origin_regex = r"https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?"
-    _cors_origins_env = os.environ.get("HEADROOM_CORS_ORIGINS", "").strip()
-    if _cors_origins_env:
-        _cors_allow_origins = [o.strip() for o in _cors_origins_env.split(",") if o.strip()]
-        _cors_allow_origin_regex: str | None = None
-    else:
-        _cors_allow_origins = []
-        _cors_allow_origin_regex = _default_loopback_origin_regex
+    # CORS: default to local origins only. Same-origin dashboard requests do not
+    # need CORS; this only permits explicitly local browser tooling.
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=_cors_allow_origins,
-        allow_origin_regex=_cors_allow_origin_regex,
+        allow_origins=cors_allowed_origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST"],
-        allow_headers=["Content-Type", "Authorization"],
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        allow_headers=["*"],
     )
 
     # X-Headroom-Stack: SDK adapters (TS openai/anthropic/etc.) tag their
@@ -3180,6 +3185,13 @@ def create_app(config: ProxyConfig | None = None) -> FastAPI:
         path = request.url.path
         method = request.method
         query = request.url.query
+        rejection = local_proxy_guard_response(
+            request,
+            enabled=proxy.config.local_control_guard_enabled,
+            allowed_origins=cors_allowed_origins,
+        )
+        if rejection is not None:
+            return rejection
         headers = dict(request.headers.items())
         set_current_project(classify_project(headers) or prefix_project)
         # Path-based Codex identification: stamp X-Client: codex on the
@@ -3207,13 +3219,14 @@ def create_app(config: ProxyConfig | None = None) -> FastAPI:
             safe_headers = redact_for_wire_debug(headers)
         except Exception:
             safe_headers = {"redaction_error": True}
+        safe_query = f"query_hash={hash_query_for_log(query)}" if query else ""
         logger.info(
             "event=proxy_inbound_request id=%s method=%s path=%s query=%s client=%s "
             "content_length=%s headers=%s",
             inbound_id,
             method,
             path,
-            query,
+            safe_query,
             client_addr,
             request.headers.get("content-length", ""),
             json.dumps(safe_headers, ensure_ascii=False, default=str),
@@ -4596,7 +4609,10 @@ def create_app(config: ProxyConfig | None = None) -> FastAPI:
         Response:
             {"hash": "...", "original_content": "...", ...}
         """
-        data = await request.json()
+        try:
+            data = await _read_request_json(request)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         hash_key = data.get("hash")
 
         if not hash_key:
@@ -4769,7 +4785,10 @@ def create_app(config: ProxyConfig | None = None) -> FastAPI:
         Request body: Telemetry export data from /v1/telemetry/export
         """
         telemetry = get_telemetry_collector()
-        data = await request.json()
+        try:
+            data = await _read_request_json(request)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         telemetry.import_stats(data)
         return {"status": "imported", "current_stats": telemetry.get_stats()}
 
@@ -4988,7 +5007,10 @@ def create_app(config: ProxyConfig | None = None) -> FastAPI:
                 "data": {...}  # Raw retrieval data
             }
         """
-        data = await request.json()
+        try:
+            data = await _read_request_json(request)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         tool_call = data.get("tool_call", {})
         provider = data.get("provider", "anthropic")
 
@@ -5179,6 +5201,12 @@ def _proxy_config_from_env() -> ProxyConfig:
             os.environ.get("HEADROOM_MODEL_ROUTER_ENABLED"),
             os.environ.get("HEADROOM_MODEL_ROUTES"),
         ),
+        custom_upstream_header_enabled=_get_env_bool(
+            "HEADROOM_CUSTOM_UPSTREAM_HEADER_ENABLED", False
+        ),
+        custom_upstream_allowed_hosts=_get_env_list("HEADROOM_CUSTOM_UPSTREAM_ALLOWED_HOSTS"),
+        cors_allowed_origins=_get_env_list("HEADROOM_CORS_ALLOWED_ORIGINS"),
+        local_control_guard_enabled=_get_env_bool("HEADROOM_LOCAL_CONTROL_GUARD_ENABLED", True),
     )
 
 
@@ -5430,6 +5458,12 @@ def _positive_int_arg(value: str) -> int:
     if parsed < 1:
         raise argparse.ArgumentTypeError("must be >= 1")
     return parsed
+
+
+def _get_env_list(name: str) -> list[str]:
+    """Get a comma-separated list from an environment variable."""
+    val = os.environ.get(name, "")
+    return [item.strip() for item in val.split(",") if item.strip()]
 
 
 def _get_env_float(name: str, default: float) -> float:

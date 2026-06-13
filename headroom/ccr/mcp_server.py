@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -76,6 +77,12 @@ STATS_TOOL_NAME = "headroom_stats"
 READ_TOOL_NAME = "headroom_read"
 
 logger = logging.getLogger("headroom.ccr.mcp")
+
+
+def _log_fingerprint(value: Any) -> tuple[str, int]:
+    raw = json.dumps(value, ensure_ascii=False, default=str, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:16], len(raw)
+
 
 # Feature flag: enable headroom_read tool (file read caching via CCR)
 # Set HEADROOM_MCP_READ=on to enable
@@ -835,10 +842,15 @@ class HeadroomMCPServer:
 
         logger.info("event=mcp_retrieve_started hash=%s", hash_key)
         result = await self._retrieve_content(hash_key)
+        result_hash, result_bytes = _log_fingerprint(result)
+        result_keys = sorted(result.keys()) if isinstance(result, dict) else []
         logger.info(
-            "event=mcp_retrieve_completed hash=%s result=%s",
+            "event=mcp_retrieve_completed hash=%s result_hash=%s "
+            "result_bytes=%d result_keys=%s",
             hash_key,
-            json.dumps(result, ensure_ascii=False, default=str),
+            result_hash,
+            result_bytes,
+            ",".join(str(key) for key in result_keys),
         )
 
         return [TextContent(type="text", text=json.dumps(result, indent=2))]

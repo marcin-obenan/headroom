@@ -35,11 +35,13 @@ services:
       # Keep all Headroom read/write state on the named volume below.
       - HEADROOM_WORKSPACE_DIR=/home/nonroot/.headroom
       - HEADROOM_CONFIG_DIR=/home/nonroot/.headroom/config
+      - HEADROOM_TELEMETRY=off
+      - HEADROOM_LOCAL_CONTROL_GUARD_ENABLED=true
       # if you want to use a custom OpenAI-compatible API endpoint,
       # uncomment and set the following line with the desired URL
       # - OPENAI_TARGET_API_URL=https://api.x.ai
     ports:
-      - "8787:8787"
+      - "127.0.0.1:8787:8787"
     volumes:
       - headroom_workspace:/home/nonroot/.headroom
     # Readiness probe: the orchestrator polls /readyz so dependents and
@@ -61,9 +63,10 @@ services:
   # Stores embeddings so the proxy can retrieve semantically similar context.
   qdrant:
     image: qdrant/qdrant:v1.17.1
-    ports:
-      - "6333:6333"  # REST API
-      - "6334:6334"  # gRPC
+    # Internal-only exposure (no host port publish) — local-proxy hardening.
+    expose:
+      - "6333"  # REST API
+      - "6334"  # gRPC
     # Named volume keeps the vector index across container restarts/recreates.
     volumes:
       - qdrant_data:/qdrant/storage
@@ -74,16 +77,16 @@ services:
   # Backs the memory features that traverse links between stored items.
   neo4j:
     image: neo4j:5.26
-    ports:
-      - "7474:7474"  # HTTP (Browser)
-      - "7687:7687"  # Bolt
+    # Internal-only exposure (no host port publish) + required password —
+    # preserved from the local-proxy security hardening pass.
+    expose:
+      - "7474"  # HTTP (Browser)
+      - "7687"  # Bolt
     # Named volume persists the graph data across container restarts/recreates.
     volumes:
       - neo4j_data:/data
     environment:
-      # Credentials come from .env (NEO4J_AUTH=user/password). The default here
-      # is for LOCAL DEV ONLY — override it before exposing Neo4j anywhere.
-      - NEO4J_AUTH=${NEO4J_AUTH:-neo4j/devpassword}
+      - NEO4J_AUTH=neo4j/${HEADROOM_NEO4J_PASSWORD:?set HEADROOM_NEO4J_PASSWORD}
       # APOC: Neo4j's standard procedure library, needed by Headroom's queries.
       - NEO4J_PLUGINS=["apoc"]
       - NEO4J_apoc_export_file_enabled=true

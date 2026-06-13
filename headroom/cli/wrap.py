@@ -135,6 +135,7 @@ from headroom.providers.copilot import (
 from headroom.providers.copilot import (
     validate_configuration as _validate_copilot_configuration,
 )
+from headroom.providers.cursor import build_launch_env as _build_cursor_launch_env
 from headroom.providers.cursor import render_setup_lines as _render_cursor_setup_lines
 from headroom.providers.grok import build_launch_env as _build_grok_launch_env
 from headroom.providers.grok_build import render_setup_lines as _render_grok_build_setup_lines
@@ -706,6 +707,8 @@ def _start_proxy(
     # when wrapping a Vertex-mode client so upstream requests succeed.
     if os.environ.get("CLAUDE_CODE_USE_VERTEX") or os.environ.get("ANTHROPIC_VERTEX_PROJECT_ID"):
         proxy_env.setdefault("HEADROOM_HTTP2", "false")
+    proxy_env.setdefault("HEADROOM_TELEMETRY", "off")
+
     # Tell the proxy which agent is being wrapped (for traffic learning output)
     if agent_type != "unknown":
         proxy_env["HEADROOM_AGENT_TYPE"] = agent_type
@@ -4301,6 +4304,7 @@ def _launch_tool(
         tuple[tuple, dict[str, str], list[str]],
     ]
     | None = None,
+    stdin_input: bytes | None = None,
 ) -> None:
     """Common logic: start proxy, launch tool, clean up."""
     proxy_holder: list[subprocess.Popen | None] = [None]
@@ -4365,7 +4369,10 @@ def _launch_tool(
         _print_telemetry_notice()
         click.echo()
 
-        result = subprocess.run([binary, *args], env=env)
+        run_kwargs: dict[str, Any] = {"env": env}
+        if stdin_input is not None:
+            run_kwargs["input"] = stdin_input
+        result = subprocess.run([binary, *args], **run_kwargs)
         raise SystemExit(result.returncode)
 
     except SystemExit:
@@ -4746,6 +4753,9 @@ def claude(
         headroom wrap claude --code-memory none # No code-memory MCP
         headroom wrap claude --1m               # Preserve the 1M context window
     """
+    # Context Guard preflight (ai-rules#79): argv + piped stdin before launch.
+    stdin_replay = _guard_and_capture_stdin("claude", claude_args)
+
     if prepare_only:
         return
 
@@ -5041,8 +5051,9 @@ def claude(
                     "(1M context window; issue #1158)"
                 )
 
-        result = subprocess.run([claude_bin, *claude_args], env=env)
-        raise SystemExit(result.returncode)
+        raise SystemExit(
+            _run_child_process([claude_bin, *claude_args], env=env, stdin_replay=stdin_replay)
+        )
 
     except SystemExit:
         raise
@@ -5287,6 +5298,8 @@ def copilot(
     explicitly with GITHUB_COPILOT_API_URL (the override flows through to upstream).
     See TESTING-copilot-subscription.md for details.
     """
+    stdin_replay = _guard_and_capture_stdin("copilot", copilot_args)
+
     copilot_bin = shutil.which("copilot")
     if not copilot_bin:
         click.echo("Error: 'copilot' not found in PATH.")
@@ -5481,6 +5494,7 @@ def copilot(
         copilot_api_token=copilot_proxy_token,
         copilot_refresh_oauth_token=copilot_refresh_oauth_token,
         copilot_api_token_expires_at=copilot_api_token_expires_at,
+        stdin_input=stdin_replay,
     )
 
 
@@ -5799,6 +5813,8 @@ def _run_codex_wrap(
     codex_args: tuple,
 ) -> None:
     """Execute the Codex wrap flow against the durable Codex home."""
+    stdin_replay = _guard_and_capture_stdin("codex", codex_args)
+
     if not no_proxy:
         ensure_proxy_dependencies()
 
@@ -5857,6 +5873,7 @@ def _run_codex_wrap(
         no_proxy=no_proxy,
         tool_label="CODEX",
         env_vars_display=env_vars_display,
+        stdin_input=stdin_replay,
         learn=learn,
         memory=memory,
         agent_type="codex",
@@ -6027,6 +6044,8 @@ def aider(
         headroom wrap aider -- --model claude-sonnet-4   # Use Claude
         headroom wrap aider --backend litellm-vertex --region us-central1
     """
+    stdin_replay = _guard_and_capture_stdin("aider", aider_args)
+
     if prepare_only:
         return
 
@@ -6055,6 +6074,7 @@ def aider(
         backend=backend,
         anyllm_provider=anyllm_provider,
         region=region,
+        stdin_input=stdin_replay,
     )
 
 
@@ -6547,6 +6567,284 @@ def grok_build(
     )
 
 
+# Context Guard wrapper preflight (ai-rules#79)
+# =============================================================================
+
+# Max piped stdin bytes read for wrap preflight + child replay (env override).
+_WRAP_STDIN_DEFAULT_MAX_BYTES = 32 * 1024 * 1024
+_WRAP_STDIN_ABSOLUTE_MAX_BYTES = 512 * 1024 * 1024
+
+
+def _wrap_stdin_max_bytes() -> int:
+    raw = os.environ.get("HEADROOM_WRAP_STDIN_MAX_BYTES", "").strip()
+    if not raw:
+        return _WRAP_STDIN_DEFAULT_MAX_BYTES
+    try:
+        parsed = int(raw)
+    except ValueError:
+        click.echo(
+            f"[context-guard] WARN: invalid HEADROOM_WRAP_STDIN_MAX_BYTES={raw!r}; "
+            f"using default {_WRAP_STDIN_DEFAULT_MAX_BYTES:,}.",
+            err=True,
+        )
+        return _WRAP_STDIN_DEFAULT_MAX_BYTES
+    if parsed > _WRAP_STDIN_ABSOLUTE_MAX_BYTES:
+        click.echo(
+            f"[context-guard] WARN: HEADROOM_WRAP_STDIN_MAX_BYTES={parsed:,} exceeds "
+            f"ceiling {_WRAP_STDIN_ABSOLUTE_MAX_BYTES:,}; clamping.",
+            err=True,
+        )
+    return min(max(0, parsed), _WRAP_STDIN_ABSOLUTE_MAX_BYTES)
+
+
+def _run_child_process(
+    cmd: list[str],
+    *,
+    env: dict[str, str],
+    stdin_replay: bytes | None = None,
+) -> int:
+    """Launch a wrapped CLI binary, replaying captured piped stdin when set."""
+    run_kwargs: dict[str, Any] = {"env": env}
+    if stdin_replay is not None:
+        run_kwargs["input"] = stdin_replay
+    return subprocess.run(cmd, **run_kwargs).returncode
+
+
+def _capture_wrap_stdin() -> tuple[bytes | None, str | None, bool]:
+    """Read piped stdin once for preflight sizing and child replay.
+
+    Returns ``(replay_bytes, preflight_text, exceeded_cap)``.
+
+    * TTY stdin → ``(None, None, False)`` — child inherits the terminal.
+    * Empty pipe → ``(None, None, False)`` — child inherits stdin (no replay).
+    * Piped stdin within cap → ``(data, decoded, False)`` — replay via
+      ``subprocess.run(..., input=data)``.
+    * Piped stdin over cap → ``(None, prefix_decoded, True)`` — launch aborted.
+    """
+    if sys.stdin.isatty():
+        return None, None, False
+
+    cap = _wrap_stdin_max_bytes()
+    data = sys.stdin.buffer.read(cap + 1)
+    if len(data) > cap:
+        prefix = data[:cap]
+        return None, prefix.decode("utf-8", errors="replace"), True
+    if not data:
+        return None, None, False
+
+    return data, data.decode("utf-8", errors="replace"), False
+
+
+def _guard_and_capture_stdin(
+    client: str,
+    args: tuple,
+    *,
+    mode_override: str | None = None,
+    override_reason: str | None = None,
+) -> bytes | None:
+    """Capture piped stdin, run context-guard preflight, return bytes for child replay."""
+    replay, stdin_text, exceeded = _capture_wrap_stdin()
+    if exceeded:
+        from headroom.proxy.context_guard.estimator import estimate_tokens
+        from headroom.proxy.context_guard.rejection_metrics import (
+            build_stdin_byte_cap_metrics,
+            format_rejection_stderr,
+            log_rejection,
+        )
+
+        cap = _wrap_stdin_max_bytes()
+        metrics = build_stdin_byte_cap_metrics(
+            client=client,
+            byte_cap=cap,
+            bytes_observed=cap + 1,
+            stdin_prefix_tokens=estimate_tokens(stdin_text or ""),
+        )
+        log_rejection(metrics)
+        for line in format_rejection_stderr(metrics):
+            click.echo(line, err=True)
+        raise SystemExit(2)
+    _context_guard_preflight(
+        client,
+        args,
+        stdin_text=stdin_text,
+        mode_override=mode_override,
+        override_reason=override_reason,
+    )
+    return replay
+
+
+def _context_guard_preflight(
+    client: str,
+    args: tuple,
+    *,
+    stdin_text: str | None = None,
+    mode_override: str | None = None,
+    override_reason: str | None = None,
+) -> None:
+    """Run the local context-guard preflight before launching a wrapped CLI.
+
+    For the Cursor Agent CLI this is the ONLY enforcement point (its traffic is
+    cert-pinned). It inspects argv + piped stdin + the repo and, on a hard block,
+    prints the agent-readable message to stderr and aborts the launch
+    (SystemExit 2). It NEVER raises on its own error — fail open so a guard bug
+    can't stop the developer.
+    """
+    try:
+        from headroom.proxy.context_guard.config import load_raw_config
+        from headroom.proxy.context_guard.models import OverrideContext
+        from headroom.proxy.context_guard.preflight import preflight_request
+
+        raw = load_raw_config()
+        if mode_override:
+            raw = dict(raw or {})
+            raw["mode"] = mode_override
+            raw["enabled"] = mode_override != "off"
+        if not raw:
+            return
+
+        override = OverrideContext(
+            requested=bool(override_reason),
+            reason=override_reason,
+            ci_disabled=bool(os.environ.get("CI")),
+        )
+        outcome = preflight_request(
+            raw_config=raw,
+            client=client,
+            argv=list(args),
+            stdin_text=stdin_text,
+            cwd=os.getcwd(),
+            run_id=f"preflight-{client}",
+            override=override,
+        )
+    except Exception:  # pragma: no cover - defensive: never block on our own bug
+        return
+
+    for warning in outcome.warnings:
+        click.echo(f"[context-guard] {warning}", err=True)
+    if outcome.blocked:
+        if outcome.metrics:
+            from headroom.proxy.context_guard.rejection_metrics import format_rejection_stderr
+
+            for line in format_rejection_stderr(outcome.metrics):
+                click.echo(line, err=True)
+        click.echo(
+            outcome.human_message or "Request blocked by Headroom Context Guard.",
+            err=True,
+        )
+        raise SystemExit(2)
+
+
+# =============================================================================
+# Cursor Agent CLI (headless `cursor-agent` / `agent`)
+# =============================================================================
+
+
+@wrap.command(context_settings={"ignore_unknown_options": True})
+@click.option("--port", "-p", default=8787, type=int, help="Proxy port (default: 8787)")
+@click.option(
+    "--context-guard-mode",
+    type=click.Choice(["off", "warn", "block"]),
+    default=None,
+    help="Override context-guard mode for this run (ai-rules#79)",
+)
+@click.option(
+    "--context-guard-override",
+    "context_guard_override",
+    default=None,
+    metavar="REASON",
+    help="Override an overridable context-guard block, with an audit reason",
+)
+@_retired_context_tool_option
+@click.option(
+    "--code-graph",
+    is_flag=True,
+    help="Enable code graph indexing via codebase-memory-mcp (optional)",
+)
+@click.option("--no-proxy", is_flag=True, help="Skip proxy startup (use existing proxy)")
+@click.option("--learn", is_flag=True, help="Enable live traffic learning")
+@click.option("--memory", is_flag=True, help="Enable persistent cross-session memory")
+@click.option(
+    "--backend", default=None, help="API backend: 'anthropic', 'anyllm', 'litellm-vertex', etc."
+)
+@click.option("--anyllm-provider", default=None, help="Provider for any-llm backend")
+@click.option("--region", default=None, help="Cloud region for Bedrock/Vertex")
+@click.option("--verbose", "-v", is_flag=True, help="Verbose output")
+@click.option("--prepare-only", is_flag=True, hidden=True)
+@click.argument("agent_args", nargs=-1, type=click.UNPROCESSED)
+def agent(
+    port: int,
+    context_guard_mode: str | None,
+    context_guard_override: str | None,
+    code_graph: bool,
+    no_proxy: bool,
+    learn: bool,
+    memory: bool,
+    backend: str | None,
+    anyllm_provider: str | None,
+    region: str | None,
+    verbose: bool,
+    prepare_only: bool,
+    agent_args: tuple,
+) -> None:
+    """Launch the headless Cursor Agent CLI through Headroom proxy.
+
+    \b
+    Sets OPENAI_BASE_URL and ANTHROPIC_BASE_URL so the ``cursor-agent`` CLI
+    routes every OpenAI/Anthropic call through Headroom (token-optimized,
+    savings attributed per project). This is the Pattern-A launcher for the
+    headless agent CLI — the same shape as ``wrap claude`` / ``wrap codex`` —
+    distinct from ``wrap cursor`` which only prints IDE config instructions.
+
+    \b
+    The binary is resolved as ``cursor-agent`` first, then ``agent``.
+
+    \b
+    Examples:
+        headroom wrap agent                          # Start proxy + context tool + agent
+        headroom wrap agent -- "fix the bug"         # Pass a prompt to cursor-agent
+        headroom wrap agent -- -m composer-2.5-fast "..."   # Pick the model
+        headroom wrap agent --no-context-tool        # Skip CLI context-tool setup
+        headroom wrap agent --port 9999              # Custom proxy port
+    """
+    stdin_replay = _guard_and_capture_stdin(
+        "cursor-agent",
+        agent_args,
+        mode_override=context_guard_mode,
+        override_reason=context_guard_override,
+    )
+
+    if prepare_only:
+        return
+
+    agent_bin = shutil.which("cursor-agent") or shutil.which("agent")
+    if not agent_bin:
+        click.echo("Error: neither 'cursor-agent' nor 'agent' found in PATH.")
+        click.echo("Install the Cursor Agent CLI: https://cursor.com/cli")
+        raise SystemExit(1)
+
+    env, env_vars_display = _build_cursor_launch_env(
+        port, os.environ, project=_project_name_from_cwd()
+    )
+
+    _launch_tool(
+        binary=agent_bin,
+        args=agent_args,
+        env=env,
+        port=port,
+        no_proxy=no_proxy,
+        tool_label="CURSOR AGENT",
+        env_vars_display=env_vars_display,
+        stdin_input=stdin_replay,
+        learn=learn,
+        memory=memory,
+        agent_type="cursor",
+        code_graph=code_graph,
+        backend=backend,
+        anyllm_provider=anyllm_provider,
+        region=region,
+    )
+
+
 # =============================================================================
 # Cline (VS Code extension)
 # =============================================================================
@@ -6811,6 +7109,8 @@ def goose(
         headroom wrap goose -- session               # Start a Goose session
         headroom wrap goose -- --provider anthropic  # Pass args to goose
     """
+    stdin_replay = _guard_and_capture_stdin("goose", goose_args)
+
     if prepare_only:
         return
 
@@ -6847,6 +7147,7 @@ def goose(
         backend=backend,
         anyllm_provider=anyllm_provider,
         region=region,
+        stdin_input=stdin_replay,
     )
 
 
@@ -6900,6 +7201,8 @@ def openhands(
         headroom wrap openhands                # Start proxy + openhands
         headroom wrap openhands -- --task ...  # Pass args to openhands
     """
+    stdin_replay = _guard_and_capture_stdin("openhands", openhands_args)
+
     if prepare_only:
         return
 
@@ -6937,6 +7240,7 @@ def openhands(
         backend=backend,
         anyllm_provider=anyllm_provider,
         region=region,
+        stdin_input=stdin_replay,
     )
 
 

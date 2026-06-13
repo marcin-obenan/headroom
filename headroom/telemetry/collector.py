@@ -748,8 +748,8 @@ def get_telemetry_collector(
                 # the predicate in telemetry/beacon.py). Collection is local
                 # only — nothing is sent externally.
                 # Pre-#390 this only checked HEADROOM_TELEMETRY_DISABLED,
-                # so users who set HEADROOM_TELEMETRY=off (the value in
-                # the docs) still saw /v1/telemetry report enabled=true.
+                # so users who set HEADROOM_TELEMETRY=off still saw
+                # /v1/telemetry report enabled=true.
                 # HEADROOM_TELEMETRY_DISABLED stays accepted for back-compat.
                 from headroom.telemetry.beacon import is_telemetry_enabled
 
