@@ -45,6 +45,7 @@ from headroom.providers.proxy_targets import (
 from headroom.providers.proxy_targets import (
     vertex_target_for_location as _vertex_target_for_location,
 )
+from headroom.providers.registry import _validated_custom_upstream_base_url
 from headroom.providers.route_specs import (
     PROVIDER_HANDLER_ROUTES,
     PROVIDER_PASSTHROUGH_ROUTES,
@@ -64,11 +65,7 @@ from headroom.providers.vertex import (
     vertex_anthropic_target,
     vertex_publisher_provider_name,
 )
-from headroom.providers.registry import _validated_custom_upstream_base_url
-from headroom.proxy.local_security import (
-    close_websocket_if_local_guard_rejects,
-    default_loopback_origins,
-)
+from headroom.proxy.local_security import close_websocket_if_local_guard_rejects
 from headroom.proxy.passthrough import (
     custom_base_passthrough_telemetry as _custom_base_passthrough_telemetry,
 )
@@ -97,13 +94,14 @@ def _custom_base_from_headers(proxy: Any, headers: Mapping[str, str]) -> str | N
     return _configured_custom_base_url(proxy, raw_base_url)
 
 
-def _cors_allowed_origins(proxy: Any) -> list[str]:
+def _cors_allowed_origins(proxy: Any) -> list[str] | None:
     config = getattr(proxy, "config", None)
     configured = getattr(config, "cors_allowed_origins", None) or []
     if configured:
         return list(configured)
-    port = int(getattr(config, "port", 8787))
-    return default_loopback_origins(port)
+    # No explicit override: any loopback origin is trusted on any port. See
+    # local_security._origin_is_allowed for the matching default behavior.
+    return None
 
 
 async def _reject_websocket_if_needed(proxy: Any, websocket: WebSocket) -> bool:

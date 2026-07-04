@@ -224,8 +224,11 @@ def test_security_workflow_hard_fails_secret_vuln_and_config_scans() -> None:
     content = (ROOT / ".github" / "workflows" / "security.yml").read_text(encoding="utf-8")
 
     assert "permissions:\n  contents: read" in content
-    assert "gitleaks/gitleaks-action@v2" in content
-    assert "GITLEAKS_CONFIG: .gitleaks.toml" in content
+    # Raw gitleaks binary, not gitleaks-action: the action requires a paid
+    # GITLEAKS_LICENSE for organization repos. Config/allowlist is
+    # .gitleaks.toml, auto-loaded by the binary from the repo root.
+    assert "gitleaks/gitleaks/releases/download" in content
+    assert "gitleaks detect --source ." in content
     assert "aquasecurity/trivy-action@0.33.1" in content
     assert "scanners: vuln,misconfig" in content
     assert 'exit-code: "1"' in content

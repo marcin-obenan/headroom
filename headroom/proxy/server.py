@@ -143,10 +143,7 @@ from headroom.proxy.helpers import (
     resolve_display_provider,
     retry_after_ms,
 )
-from headroom.proxy.local_security import (
-    default_loopback_origins,
-    local_proxy_guard_response,
-)
+from headroom.proxy.local_security import local_proxy_guard_response
 from headroom.proxy.loop_callback_failure_policy import is_known_websocket_callback_failure
 from headroom.proxy.loopback_guard import is_loopback_host
 from headroom.proxy.memory_handler import MemoryConfig, MemoryHandler
@@ -3092,7 +3089,26 @@ def create_app(config: ProxyConfig | None = None) -> FastAPI:
             }
         return payload
 
-    cors_allowed_origins = config.cors_allowed_origins or default_loopback_origins(config.port)
+    # CORS origin policy: an explicit HEADROOM_CORS_ORIGINS override (comma
+    # separated, or "*" to opt back into the old wildcard) disables implicit
+    # loopback trust. Left unset, `cors_allowed_origins` stays None and every
+    # loopback origin is trusted on any port — the proxy's bound port isn't
+    # visible here, so a literal per-port allowlist would reject legitimate
+    # local browser tooling running on a different port. Read directly from
+    # the environment (not just `config.cors_allowed_origins`) so callers that
+    # build `ProxyConfig` themselves — including `create_app` in tests — still
+    # honor an explicit override. See #863/#864 and tests/test_proxy_cors.py.
+    _cors_origins_env = os.environ.get("HEADROOM_CORS_ORIGINS", "").strip()
+    cors_allowed_origins: list[str] | None
+    if _cors_origins_env:
+        cors_allowed_origins = [o.strip() for o in _cors_origins_env.split(",") if o.strip()]
+    elif config.cors_allowed_origins:
+        cors_allowed_origins = list(config.cors_allowed_origins)
+    else:
+        cors_allowed_origins = None
+    _cors_allow_origin_regex: str | None = None
+    if cors_allowed_origins is None:
+        _cors_allow_origin_regex = r"https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?"
 
     # ---------------------------------------------------------------------------
     # Upstream connectivity check — cached to avoid hammering the upstream on
@@ -3162,7 +3178,8 @@ def create_app(config: ProxyConfig | None = None) -> FastAPI:
     # need CORS; this only permits explicitly local browser tooling.
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=cors_allowed_origins,
+        allow_origins=cors_allowed_origins if cors_allowed_origins is not None else [],
+        allow_origin_regex=_cors_allow_origin_regex,
         allow_credentials=False,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["*"],
@@ -5205,7 +5222,7 @@ def _proxy_config_from_env() -> ProxyConfig:
             "HEADROOM_CUSTOM_UPSTREAM_HEADER_ENABLED", False
         ),
         custom_upstream_allowed_hosts=_get_env_list("HEADROOM_CUSTOM_UPSTREAM_ALLOWED_HOSTS"),
-        cors_allowed_origins=_get_env_list("HEADROOM_CORS_ALLOWED_ORIGINS"),
+        cors_allowed_origins=_get_env_list("HEADROOM_CORS_ORIGINS"),
         local_control_guard_enabled=_get_env_bool("HEADROOM_LOCAL_CONTROL_GUARD_ENABLED", True),
     )
 

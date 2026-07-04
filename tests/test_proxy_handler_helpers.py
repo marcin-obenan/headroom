@@ -79,6 +79,9 @@ class _ChatGPTAccountRequest:
     async def body(self) -> bytes:
         return b""
 
+    async def stream(self):
+        yield b""
+
 
 class _PassthroughRequest:
     method = "GET"

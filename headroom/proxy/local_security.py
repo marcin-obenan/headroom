@@ -52,16 +52,6 @@ LOCAL_PUBLIC_PATHS = frozenset({"/livez", "/readyz", "/health"})
 _POLICY_VIOLATION = 1008
 
 
-def default_loopback_origins(port: int) -> list[str]:
-    """Return browser origins allowed to use local CORS by default."""
-
-    return [
-        f"http://127.0.0.1:{port}",
-        f"http://localhost:{port}",
-        f"http://[::1]:{port}",
-    ]
-
-
 def is_local_control_path(path: str) -> bool:
     """Return whether ``path`` belongs to the local control plane."""
 
@@ -88,29 +78,34 @@ def connection_client_is_loopback(connection: Request | WebSocket) -> bool:
 def _origin_is_allowed(
     connection: Request | WebSocket,
     *,
-    allowed_origins: Sequence[str],
+    allowed_origins: Sequence[str] | None,
 ) -> bool:
+    """Return whether ``connection``'s browser ``Origin`` is trusted.
+
+    ``allowed_origins=None`` means no explicit override was configured: any
+    loopback origin is trusted regardless of port, since the proxy's bound
+    port isn't visible to this helper (it lives in the CLI/uvicorn layer, not
+    in ``ProxyConfig``). Once an explicit allowlist is configured (including
+    ``"*"`` to opt back into the old wildcard), loopback is no longer
+    implicitly trusted — only origins in the list match.
+    """
+
     origin = connection.headers.get("origin")
     if not origin:
         return True
-    if origin in allowed_origins:
-        return True
 
-    parsed = urlparse(origin)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        return False
-    if not is_loopback_host(parsed.hostname):
-        return False
+    if allowed_origins is None:
+        parsed = urlparse(origin)
+        return parsed.scheme in {"http", "https"} and is_loopback_host(parsed.hostname)
 
-    host_header = connection.headers.get("host", "").lower()
-    return bool(host_header) and parsed.netloc.lower() == host_header
+    return origin in allowed_origins or "*" in allowed_origins
 
 
 def local_browser_origin_guard_response(
     request: Request,
     *,
     enabled: bool,
-    allowed_origins: Sequence[str],
+    allowed_origins: Sequence[str] | None,
 ) -> Response | None:
     """Reject cross-site browser access to the local proxy surface."""
 
@@ -126,7 +121,7 @@ def local_proxy_guard_response(
     request: Request,
     *,
     enabled: bool,
-    allowed_origins: Sequence[str],
+    allowed_origins: Sequence[str] | None,
 ) -> Response | None:
     """Reject non-local access to proxy endpoints in local hardened mode."""
 
@@ -145,7 +140,7 @@ def local_control_guard_response(
     request: Request,
     *,
     enabled: bool,
-    allowed_origins: Sequence[str],
+    allowed_origins: Sequence[str] | None,
 ) -> Response | None:
     """Return a rejection response for disallowed local-control requests."""
 
@@ -165,7 +160,7 @@ async def close_websocket_if_local_guard_rejects(
     websocket: WebSocket,
     *,
     enabled: bool,
-    allowed_origins: Sequence[str],
+    allowed_origins: Sequence[str] | None,
 ) -> bool:
     """Close a WebSocket handshake when local hardening rejects it."""
 
