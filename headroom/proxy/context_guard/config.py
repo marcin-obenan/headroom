@@ -25,6 +25,7 @@ _KEY_MAP: dict[str, str] = {
     "maxToolResultTokens": "max_tool_result_tokens",
     "maxSingleFileTokens": "max_single_file_tokens",
     "maxOutputTokens": "max_output_tokens",
+    "minArtifactTokens": "min_artifact_tokens",
     "blockRepoWidePrompts": "block_repo_wide_prompts",
     "requireExplicitScopeForLargeRepos": "require_explicit_scope_for_large_repos",
     "largeRepoFileThreshold": "large_repo_file_threshold",

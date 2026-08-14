@@ -38,6 +38,11 @@ class _FakeRequest:
     async def body(self):
         return self._raw
 
+    async def stream(self):
+        # The reader consumes the body as a stream so it can enforce a size
+        # cap before buffering the whole request.
+        yield self._raw
+
 
 def _has_fallback(messages):
     for msg in messages:

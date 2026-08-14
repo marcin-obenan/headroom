@@ -70,7 +70,9 @@ def _collect_reasons(
             add(ContextSpikeReason.SINGLE_FILE_TOO_LARGE)
         if c.reason == "binary":
             add(ContextSpikeReason.BINARY_CONTEXT)
-        if c.path:
+        # A small artifact read (a short log, a tiny lockfile diff) is noise —
+        # only a materially large one is a context spike worth blocking.
+        if c.path and c.estimated_tokens >= config.min_artifact_tokens:
             match = classify_path(c.path, profiles=profiles, allowlist=config.allowlist)
             if match is not None:
                 code = ARTIFACT_REASON_BY_CLASS.get(match.artifact_class)

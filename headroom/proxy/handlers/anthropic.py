@@ -1259,7 +1259,10 @@ class AnthropicHandlerMixin:
                         )
                     logger.warning(f"[{request_id}] Context guard BLOCK: {_cg.reason_codes}")
                     await _finalize_pre_upstream()
-                    return _CGJSONResp(status_code=413, content=_cg.machine_error)
+                    # 400, not 413: clients (Claude Code) replace a 413 with
+                    # their own "request too large / attachments" text, which
+                    # hides the guard's reason from the agent.
+                    return _CGJSONResp(status_code=400, content=_cg.machine_error)
                 if _cg.warnings:
                     logger.info(f"[{request_id}] Context guard: {_cg.warnings}")
 

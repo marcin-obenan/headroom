@@ -106,6 +106,11 @@ class ContextGuardConfig:
     max_single_file_tokens: int = 150_000
     max_output_tokens: int = 300_000
 
+    #: an artifact-classified contributor (build output, lockfile, generated
+    #: code, log, …) only counts as a context spike once it is this large.
+    #: Below it, the read is noise and must not hard-block the request.
+    min_artifact_tokens: int = 10_000
+
     block_repo_wide_prompts: bool = True
     require_explicit_scope_for_large_repos: bool = True
     large_repo_file_threshold: int = 1000

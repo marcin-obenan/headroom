@@ -163,17 +163,49 @@ def test_policy_inspects_all_contributors_not_just_top_n() -> None:
     huge_artifact = ContextContributor(
         source="tool_result.read_file",
         kind="tool_result",
-        estimated_tokens=5,
-        bytes=20,
-        path="dist/main.js",  # build artifact, outside the top-10 by tokens
+        estimated_tokens=20_000,
+        bytes=80_000,
+        path="dist/main.js",  # build artifact, outside the display top-10
     )
     est = RequestContextEstimate(
         provider="anthropic",
         client="claude",
-        raw_estimated_input_tokens=115,
+        raw_estimated_input_tokens=20_110,
         contributors=[*small, huge_artifact],
         largest_contributors=small[:10],  # artifact NOT in the display top-10
     )
     d = decide(est, _cfg())
     # must still catch the artifact even though it's not in largest_contributors
+    assert ContextSpikeReason.BUILD_ARTIFACTS.value in d.reason_codes
+
+
+def test_small_artifact_contributor_does_not_block() -> None:
+    # A tiny log/build-artifact read (a few hundred tokens) is noise, not a
+    # context spike: it must not hard-block an otherwise in-budget request.
+    contribs = [
+        ContextContributor(
+            source="tool_result.Read",
+            kind="tool_result",
+            estimated_tokens=658,
+            bytes=2_600,
+            path="scratchpad/verify4.log",
+        )
+    ]
+    d = decide(_est(66_663, contribs), _cfg())
+    assert d.decision == "allow", d.reason_codes
+    assert d.reason_codes == []
+
+
+def test_artifact_at_or_above_min_artifact_tokens_still_blocks() -> None:
+    contribs = [
+        ContextContributor(
+            source="tool_result.Read",
+            kind="tool_result",
+            estimated_tokens=10_000,
+            bytes=40_000,
+            path="dist/main.js",
+        )
+    ]
+    d = decide(_est(66_663, contribs), _cfg(min_artifact_tokens=10_000))
+    assert d.decision == "block"
     assert ContextSpikeReason.BUILD_ARTIFACTS.value in d.reason_codes

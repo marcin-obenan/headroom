@@ -15,10 +15,14 @@ from headroom.proxy.context_guard.models import ContextGuardConfig, OverrideCont
 
 
 def _big_anthropic_body(approx_tokens: int) -> dict:
-    # ~4 chars/token fallback → size the content to exceed the threshold.
+    # Varied words: a repeated character BPE-merges into far fewer tokens than
+    # its byte length implies, so the real tokenizer and the ~4 chars/token
+    # fallback would disagree and the guard would silently allow the request.
     return {
         "model": "claude-opus-4-8",
-        "messages": [{"role": "user", "content": "x" * (approx_tokens * 4)}],
+        "messages": [
+            {"role": "user", "content": " ".join(f"word{i}" for i in range(approx_tokens))}
+        ],
         "max_tokens": 1024,
     }
 
@@ -42,7 +46,7 @@ def test_guard_request_blocks_oversized_and_writes_ledger(tmp_path) -> None:
     assert out.blocked is True
     assert out.machine_error is not None
     assert out.machine_error["error"]["type"] == "context_budget_exceeded"
-    assert "message" in out.machine_error  # human text attached for clients
+    assert "message" in out.machine_error["error"]  # human text attached for clients
     # ledger recorded the block, content-free
     row = json.loads(ledger.read_text(encoding="utf-8").strip())
     assert row["decision"] == "blocked"
@@ -141,7 +145,7 @@ def test_guard_request_header_override_downgrades_block(tmp_path, monkeypatch) -
 def test_guard_request_none_config_is_noop() -> None:
     out = guard_request(
         raw_config=None,
-        body=_big_anthropic_body(10_000_000),
+        body=_big_anthropic_body(200_000),
         provider="anthropic",
         client="claude",
         run_id="r",
@@ -153,7 +157,7 @@ def test_guard_request_none_config_is_noop() -> None:
 def test_guard_request_invalid_config_fails_open() -> None:
     out = guard_request(
         raw_config={"enabled": True, "mode": "explode"},
-        body=_big_anthropic_body(10_000_000),
+        body=_big_anthropic_body(200_000),
         provider="anthropic",
         client="claude",
         run_id="r",

@@ -3307,7 +3307,9 @@ class OpenAIHandlerMixin:
                         _cg.metrics,
                     )
                 logger.warning(f"[{request_id}] Context guard BLOCK: {_cg.reason_codes}")
-                return _CGJSONResp(status_code=413, content=_cg.machine_error)
+                # 400, not 413 — see the Anthropic handler: clients rewrite 413
+                # into their own "request too large" text and lose the reason.
+                return _CGJSONResp(status_code=400, content=_cg.machine_error)
             if _cg.warnings:
                 logger.info(f"[{request_id}] Context guard: {_cg.warnings}")
 

@@ -31,6 +31,9 @@ def build_machine_error(
     return {
         "error": {
             "type": "context_budget_exceeded",
+            # Clients surface `error.message` verbatim; without it the agent
+            # only sees its own generic transport error, not the real reason.
+            "message": build_human_message(estimate, reason_codes, config),
             "code": primary,
             "reason_codes": list(reason_codes),
             "client": estimate.client,
