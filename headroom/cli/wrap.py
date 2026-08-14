@@ -6625,7 +6625,12 @@ def _capture_wrap_stdin() -> tuple[bytes | None, str | None, bool]:
         return None, None, False
 
     cap = _wrap_stdin_max_bytes()
-    data = sys.stdin.buffer.read(cap + 1)
+    try:
+        data = sys.stdin.buffer.read(cap + 1)
+    except (OSError, ValueError, AttributeError):
+        # stdin claims to be a pipe but cannot be read (closed fd, captured
+        # stream). Nothing to preflight — let the child inherit it.
+        return None, None, False
     if len(data) > cap:
         prefix = data[:cap]
         return None, prefix.decode("utf-8", errors="replace"), True

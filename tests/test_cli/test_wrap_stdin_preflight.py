@@ -196,7 +196,7 @@ def test_wrap_claude_forwards_piped_stdin_to_child(
         return type("R", (), {"returncode": 0})()
 
     with patch("headroom.cli.wrap.shutil.which", return_value="/usr/bin/claude"):
-        with patch("headroom.cli.wrap._ensure_proxy", return_value=object()):
+        with patch("headroom.cli.wrap._ensure_proxy", return_value=(object(), 8787)):
             with patch("headroom.cli.wrap._make_cleanup", return_value=lambda: None):
                 with patch("headroom.cli.wrap._register_proxy_client"):
                     with patch("headroom.cli.wrap.subprocess.run", side_effect=fake_run):
@@ -206,7 +206,6 @@ def test_wrap_claude_forwards_piped_stdin_to_child(
                             [
                                 "wrap",
                                 "claude",
-                                "--no-context-tool",
                                 "--no-mcp",
                                 "--no-serena",
                                 "--",
@@ -217,3 +216,24 @@ def test_wrap_claude_forwards_piped_stdin_to_child(
 
     assert result.exit_code == 0, result.output
     assert captured.get("input") == b"piped prompt body"
+
+
+class _UnreadableStdin:
+    """stdin that reports as a pipe but raises on read (pytest capture, closed fd)."""
+
+    def isatty(self) -> bool:
+        return False
+
+    class _Buffer:
+        def read(self, _size: int) -> bytes:
+            raise OSError("reading from stdin while output is captured!")
+
+    buffer = _Buffer()
+
+
+def test_unreadable_stdin_is_treated_as_no_piped_input(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A non-tty stdin that cannot be read must degrade to "nothing piped",
+    # never crash the wrapper before the child CLI ever launches.
+    monkeypatch.setattr(sys, "stdin", _UnreadableStdin())
+
+    assert wrap_mod._capture_wrap_stdin() == (None, None, False)

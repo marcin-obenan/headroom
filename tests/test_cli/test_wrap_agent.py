@@ -39,7 +39,7 @@ def test_wrap_agent_sets_provider_envs_and_launches_cursor_agent(
         with patch("headroom.cli.wrap._launch_tool", side_effect=fake_launch_tool):
             result = runner.invoke(
                 main,
-                ["wrap", "agent", "--no-rtk", "--", "-m", "composer-2.5-fast", "fix the bug"],
+                ["wrap", "agent", "--", "-m", "composer-2.5-fast", "fix the bug"],
             )
 
     assert result.exit_code == 0, result.output
@@ -65,7 +65,7 @@ def test_wrap_agent_falls_back_to_agent_binary(
 
     with patch("headroom.cli.wrap.shutil.which", side_effect=fake_which):
         with patch("headroom.cli.wrap._launch_tool", side_effect=lambda **k: captured.update(k)):
-            result = runner.invoke(main, ["wrap", "agent", "--no-rtk"])
+            result = runner.invoke(main, ["wrap", "agent"])
 
     assert result.exit_code == 0, result.output
     assert captured["binary"] == "/usr/local/bin/agent"
@@ -78,7 +78,7 @@ def test_wrap_agent_errors_when_no_binary_on_path(
 
     with patch("headroom.cli.wrap.shutil.which", return_value=None):
         with patch("headroom.cli.wrap._launch_tool") as launch:
-            result = runner.invoke(main, ["wrap", "agent", "--no-rtk"])
+            result = runner.invoke(main, ["wrap", "agent"])
 
     assert result.exit_code == 1
     assert "cursor-agent" in result.output

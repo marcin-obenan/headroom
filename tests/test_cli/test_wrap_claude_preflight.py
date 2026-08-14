@@ -43,14 +43,15 @@ def test_block_aborts_before_prepare(
 ) -> None:
     monkeypatch.chdir(_large_repo(tmp_path, threshold=3))
 
-    with patch("headroom.cli.wrap._prepare_wrap_rtk") as prepare:
+    # `_ensure_proxy` is the first launch-side work the claude wrapper does;
+    # the guard must abort before it (the old `_prepare_wrap_rtk` symbol was
+    # removed when the CLI context tools were retired).
+    with patch("headroom.cli.wrap._ensure_proxy") as prepare:
         result = runner.invoke(
             main,
             [
                 "wrap",
                 "claude",
-                "--prepare-only",
-                "--no-rtk",
                 "--",
                 "read the entire codebase and refactor everything",
             ],
@@ -72,7 +73,6 @@ def test_scoped_prompt_is_not_blocked_by_preflight(
             "wrap",
             "claude",
             "--prepare-only",
-            "--no-rtk",
             "--",
             "fix the bug in src/app.ts",
         ],

@@ -309,7 +309,7 @@ def test_wrap_copilot_oauth_defaults_wire_api_for_selected_model(
     ):
         result = runner.invoke(
             main,
-            ["wrap", "copilot", "--no-rtk", "--", "--model", model],
+            ["wrap", "copilot", "--", "--model", model],
         )
 
     assert result.exit_code == 0, result.output
@@ -342,7 +342,7 @@ def test_wrap_copilot_oauth_honors_existing_wire_api(
     ):
         result = runner.invoke(
             main,
-            ["wrap", "copilot", "--no-rtk", "--", "--model", "gpt-5.4"],
+            ["wrap", "copilot", "--", "--model", "gpt-5.4"],
         )
 
     assert result.exit_code == 0, result.output

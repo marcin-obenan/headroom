@@ -57,7 +57,6 @@ def test_block_aborts_before_launch(
                 [
                     "wrap",
                     "agent",
-                    "--no-context-tool",
                     "--context-guard-mode",
                     "block",
                     "--",
@@ -86,7 +85,6 @@ def test_scoped_prompt_is_not_blocked(
                 [
                     "wrap",
                     "agent",
-                    "--no-context-tool",
                     "--context-guard-mode",
                     "block",
                     "--",
@@ -115,7 +113,6 @@ def test_guard_off_by_default_does_not_block(
                 [
                     "wrap",
                     "agent",
-                    "--no-context-tool",
                     "--",
                     "read the entire codebase and refactor everything",
                 ],

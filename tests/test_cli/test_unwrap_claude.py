@@ -273,6 +273,11 @@ def test_unwrap_claude_stops_claude_owned_persistent_deployment(
     stopped: list[str] = []
     deactivated: list[str] = []
 
+    # A shell that still exports a same-port base URL is reported as routing
+    # residue; this test asserts the clean-unwrap message, so isolate the env.
+    for _key in ("ANTHROPIC_BASE_URL", "ANTHROPIC_FOUNDRY_BASE_URL", "ANTHROPIC_VERTEX_BASE_URL"):
+        monkeypatch.delenv(_key, raising=False)
+
     monkeypatch.setattr(wrap_cli, "_find_persistent_manifest", lambda port: Manifest())
     monkeypatch.setattr(
         "headroom.cli.install._deactivate_deployment_mutations",
