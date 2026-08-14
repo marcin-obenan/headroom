@@ -303,22 +303,19 @@ class TestMissingProxyDepsError:
     def test_proxy_command_exits_when_mcp_missing(
         self, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        import builtins
+        from headroom.cli import proxy as proxy_mod
 
-        real_import = builtins.__import__
+        real_import_module = proxy_mod.import_module
 
-        def fake_import(
-            name: str,
-            globals: dict | None = None,
-            locals: dict | None = None,
-            fromlist: tuple = (),
-            level: int = 0,
-        ):
+        # Patch the importer the gate actually calls. Shimming
+        # `builtins.__import__` does nothing once a module is in `sys.modules`,
+        # which is the case whenever an earlier test imported `mcp`.
+        def fake_import_module(name: str, *args, **kwargs):
             if name == "mcp":
                 raise ImportError("No module named 'mcp'")
-            return real_import(name, globals, locals, fromlist, level)
+            return real_import_module(name, *args, **kwargs)
 
-        monkeypatch.setattr(builtins, "__import__", fake_import)
+        monkeypatch.setattr(proxy_mod, "import_module", fake_import_module)
         result = runner.invoke(main, ["proxy"])
         assert result.exit_code == 1, result.output
         assert "pip install headroom-ai[proxy]" in result.output
@@ -328,24 +325,19 @@ class TestMissingProxyDepsError:
     def test_ensure_proxy_dependencies_exits_when_fastapi_missing(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        import builtins
-
+        from headroom.cli import proxy as proxy_mod
         from headroom.cli.proxy import ensure_proxy_dependencies
 
-        real_import = builtins.__import__
+        real_import_module = proxy_mod.import_module
 
-        def fake_import(
-            name: str,
-            globals: dict | None = None,
-            locals: dict | None = None,
-            fromlist: tuple = (),
-            level: int = 0,
-        ):
+        # See above: `import_module` short-circuits on `sys.modules`, so the
+        # gate must be driven through the importer it really calls.
+        def fake_import_module(name: str, *args, **kwargs):
             if name == "fastapi":
                 raise ImportError("No module named 'fastapi'")
-            return real_import(name, globals, locals, fromlist, level)
+            return real_import_module(name, *args, **kwargs)
 
-        monkeypatch.setattr(builtins, "__import__", fake_import)
+        monkeypatch.setattr(proxy_mod, "import_module", fake_import_module)
 
         with pytest.raises(SystemExit) as exc_info:
             ensure_proxy_dependencies()

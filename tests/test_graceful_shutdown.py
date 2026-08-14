@@ -95,6 +95,12 @@ def test_run_server_installs_cancelled_error_filter(monkeypatch: pytest.MonkeyPa
     """run_server() attaches _SuppressCancelledErrorFilter to uvicorn.error logger."""
     installed_filters: list = []
 
+    # Installation is idempotent against the process-wide `uvicorn.error`
+    # logger, so any earlier run_server() in the session would make this a
+    # no-op. Start from a clean filter list and restore it afterwards.
+    uvicorn_error_logger = logging.getLogger("uvicorn.error")
+    monkeypatch.setattr(uvicorn_error_logger, "filters", [], raising=False)
+
     original_add_filter = logging.Logger.addFilter
 
     def capturing_add_filter(self: logging.Logger, f: logging.Filter) -> None:

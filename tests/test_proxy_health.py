@@ -6,6 +6,19 @@ from headroom.proxy.server import create_app
 from headroom.transforms import kompress_compressor
 
 
+@pytest.fixture(autouse=True)
+def _isolate_kompress_cache(monkeypatch):
+    """Give every test in this module an empty process-wide kompress cache.
+
+    ``/readyz`` promotes kompress to "loaded" when the real model is cached in
+    ``kompress_compressor._kompress_cache`` — correct in production, but it makes
+    the not-loaded assertions here depend on whether some earlier test in the
+    session happened to load the model. Tests that want a populated cache seed
+    it themselves.
+    """
+    monkeypatch.setattr(kompress_compressor, "_kompress_cache", {})
+
+
 class _ReadyCompressor:
     def __init__(self, backend="onnx", ready=True, error=None):
         self.backend = backend

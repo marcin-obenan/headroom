@@ -1146,6 +1146,12 @@ class _ClientDisconnectRequest:
 
         raise ClientDisconnect()
 
+    async def stream(self):  # type: ignore[no-untyped-def]
+        from starlette.requests import ClientDisconnect
+
+        raise ClientDisconnect()
+        yield b""  # pragma: no cover - keeps this an async generator
+
 
 class _ClientDisconnectStreamRequest:
     """Mock request for streaming passthrough with ClientDisconnect."""

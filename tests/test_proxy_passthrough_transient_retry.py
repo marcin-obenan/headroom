@@ -134,6 +134,10 @@ class _PassthroughModelsRequest:
     async def body(self) -> bytes:
         return b""
 
+    async def stream(self):  # type: ignore[no-untyped-def]
+        # Passthrough reads the body as a stream to bound it before buffering.
+        yield b""
+
 
 class _FlakyThenOkClient:
     """Raises RemoteProtocolError on the first request, then succeeds —

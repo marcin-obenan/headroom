@@ -232,6 +232,10 @@ class _ResponsesRequest:
     async def body(self) -> bytes:
         return json.dumps({"model": TOOL_SEARCH_MODEL, "input": "hello"}).encode()
 
+    async def stream(self):  # type: ignore[no-untyped-def]
+        # Passthrough streams the body so it can bound it before buffering.
+        yield await self.body()
+
 
 class _UpstreamClient:
     async def request(self, **kwargs):  # noqa: ANN001, ANN201

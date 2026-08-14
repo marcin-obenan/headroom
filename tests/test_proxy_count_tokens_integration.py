@@ -16,10 +16,13 @@ import os
 
 import pytest
 
-# Skip entire module if no API key
-pytestmark = pytest.mark.skipif(
-    not os.environ.get("GEMINI_API_KEY"), reason="GEMINI_API_KEY not set"
-)
+# These tests POST to the real Gemini endpoint, so a key merely being exported
+# in the developer's shell is not consent to run them: they need the `real_llm`
+# opt-in (excluded by default addopts) *and* a key.
+pytestmark = [
+    pytest.mark.real_llm,
+    pytest.mark.skipif(not os.environ.get("GEMINI_API_KEY"), reason="GEMINI_API_KEY not set"),
+]
 
 pytest.importorskip("fastapi")
 pytest.importorskip("httpx")

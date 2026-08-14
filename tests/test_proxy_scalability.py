@@ -319,11 +319,14 @@ class TestWorkerConfiguration:
         monkeypatch.setattr(server_mod.sys, "platform", "win32")
         monkeypatch.setattr(server_mod, "create_app", lambda config: "app")
         monkeypatch.setattr(server_mod.asyncio, "set_event_loop_policy", fake_set_policy)
-        monkeypatch.setattr(
-            server_mod.asyncio,
+        # Patch the module dict rather than via setattr: on POSIX CPython 3.14,
+        # `asyncio.__getattr__` raises NameError (not AttributeError) for the
+        # Windows-only policies, and monkeypatch's old-value probe only swallows
+        # AttributeError. setitem bypasses `__getattr__` entirely.
+        monkeypatch.setitem(
+            server_mod.asyncio.__dict__,
             "WindowsSelectorEventLoopPolicy",
             _FakeSelectorPolicy,
-            raising=False,
         )
 
         with patch("headroom.proxy.server.uvicorn.run", fake_run):
