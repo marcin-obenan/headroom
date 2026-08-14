@@ -31,11 +31,15 @@ BODY = {"model": "glm-5.2", "max_tokens": 16, "messages": [{"role": "user", "con
 
 
 def _make_config(**overrides) -> ProxyConfig:
+    # The override header is disabled by default (SSRF guard); these tests pin
+    # the routing contract, so they opt in with the gateway host allow-listed.
     base = {
         "optimize": False,
         "cache_enabled": False,
         "rate_limit_enabled": False,
         "mode": "token",
+        "custom_upstream_header_enabled": True,
+        "custom_upstream_allowed_hosts": ["opencode.ai"],
     }
     base.update(overrides)
     return ProxyConfig(**base)

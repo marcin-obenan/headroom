@@ -42,10 +42,16 @@ def select_passthrough_base_url(proxy: Any, headers: Mapping[str, str]) -> str:
         if azure_base:
             # Never forward to an operator-unapproved host (SSRF guard).
             config = getattr(proxy, "config", None)
-            return _validated_custom_upstream_base_url(
-                azure_base,
-                enabled=bool(getattr(config, "custom_upstream_header_enabled", False)),
-                allowed_hosts=tuple(getattr(config, "custom_upstream_allowed_hosts", ()) or ()),
-            )
+            try:
+                return _validated_custom_upstream_base_url(
+                    azure_base,
+                    enabled=bool(getattr(config, "custom_upstream_header_enabled", False)),
+                    allowed_hosts=tuple(getattr(config, "custom_upstream_allowed_hosts", ()) or ()),
+                )
+            except ValueError as exc:
+                # A rejected override is a client error (403), not a proxy crash.
+                from fastapi import HTTPException
+
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
     provider_name = proxy.provider_runtime.model_metadata_provider(headers)
     return api_target(proxy, provider_name)

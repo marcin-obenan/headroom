@@ -343,7 +343,12 @@ def test_x_headroom_stack_not_forwarded() -> None:
 
 
 def test_x_headroom_base_url_not_forwarded() -> None:
-    client, transport = _make_anthropic_app()
+    # The override header is disabled by default (SSRF guard); opt in with an
+    # allowlist so this test still proves the header is not leaked upstream.
+    client, transport = _make_anthropic_app(
+        custom_upstream_header_enabled=True,
+        custom_upstream_allowed_hosts=["override.example"],
+    )
     resp = client.post(
         "/v1/messages",
         headers={

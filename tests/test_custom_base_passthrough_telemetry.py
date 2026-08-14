@@ -32,7 +32,17 @@ class _Proxy:
     VERTEX_API_URL = "https://vertex.example.test"
 
     def __init__(self) -> None:
-        self.config = SimpleNamespace(bedrock_api_url=None)
+        # The override header is disabled by default (SSRF guard); these tests
+        # exercise custom-base routing, so opt in with the hosts allow-listed.
+        self.config = SimpleNamespace(
+            bedrock_api_url=None,
+            custom_upstream_header_enabled=True,
+            custom_upstream_allowed_hosts=(
+                "opencode.ai",
+                "www.opencode.ai",
+                "custom.example",
+            ),
+        )
         self.provider_runtime = _Runtime()
         self.calls: list[dict[str, Any]] = []
 
@@ -61,6 +71,10 @@ class _ChatCompletionsRequest:
 
     async def body(self) -> bytes:
         return b'{"model":"zen"}'
+
+    async def stream(self):  # type: ignore[no-untyped-def]
+        # Passthrough streams the body so it can bound it before buffering.
+        yield await self.body()
 
 
 class _OpenAIUsageClient:

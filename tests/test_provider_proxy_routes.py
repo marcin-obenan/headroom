@@ -25,7 +25,7 @@ def _app() -> Any:
             gemini_api_url="https://api.gemini.test",
             cloudcode_api_url="https://cloudcode.test",
             custom_upstream_header_enabled=True,
-            custom_upstream_allowed_hosts=["azure.example", "custom.example"],
+            custom_upstream_allowed_hosts=["azure.example", "custom.example", "opencode.ai"],
             vertex_api_url="https://vertex.test",
         )
     )

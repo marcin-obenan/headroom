@@ -35,6 +35,10 @@ from headroom.proxy.server import ProxyConfig, create_app  # noqa: E402
 
 def _make_app(**kwargs: Any):
     """Create a minimal test app with loopback guard bypassed."""
+    kwargs.setdefault("custom_upstream_header_enabled", True)
+    # The override header is disabled by default (SSRF guard); these tests
+    # route through a stubbed upstream, so allow-list just that host.
+    kwargs.setdefault("custom_upstream_allowed_hosts", ["httpbin.org"])
     config = ProxyConfig(
         optimize=True,
         cache_enabled=False,

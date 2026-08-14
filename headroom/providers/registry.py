@@ -135,7 +135,9 @@ def _validated_custom_upstream_base_url(
     if not allowed or (host not in allowed and netloc not in allowed):
         raise ValueError("x-headroom-base-url host is not allowed")
 
-    return raw_base_url.rstrip("/")
+    # Return the same string that was validated — returning the unstripped
+    # original would forward surrounding whitespace into the upstream URL.
+    return raw_base_url.strip().rstrip("/")
 
 
 def resolve_api_overrides(

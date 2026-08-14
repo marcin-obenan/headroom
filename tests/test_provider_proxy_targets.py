@@ -8,7 +8,7 @@ from headroom.providers.proxy_targets import (
 from headroom.providers.registry import DEFAULT_VERTEX_API_URL
 
 
-def _proxy(**legacy_targets: str):
+def _proxy(config=None, **legacy_targets: str):
     class Runtime:
         @staticmethod
         def api_target(provider: str) -> str:
@@ -18,7 +18,7 @@ def _proxy(**legacy_targets: str):
         def model_metadata_provider(headers) -> str:  # type: ignore[no-untyped-def]
             return "anthropic" if headers.get("x-api-key") else "openai"
 
-    return type("Proxy", (), {**legacy_targets, "provider_runtime": Runtime()})()
+    return type("Proxy", (), {**legacy_targets, "provider_runtime": Runtime(), "config": config})()
 
 
 def test_api_target_prefers_legacy_proxy_attrs() -> None:
@@ -44,7 +44,14 @@ def test_vertex_target_for_location_honors_explicit_gateway() -> None:
 
 
 def test_select_passthrough_base_url_handles_special_auth_modes() -> None:
+    from headroom.proxy.server import ProxyConfig
+
+    # The azure branch goes through the SSRF guard, which is off by default.
     proxy = _proxy(
+        config=ProxyConfig(
+            custom_upstream_header_enabled=True,
+            custom_upstream_allowed_hosts=["azure.example"],
+        ),
         ANTHROPIC_API_URL="https://legacy.anthropic.test",
         OPENAI_API_URL="https://legacy.openai.test",
         GEMINI_API_URL="https://legacy.gemini.test",
