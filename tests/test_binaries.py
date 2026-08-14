@@ -56,6 +56,17 @@ def _make_zip(files: dict[str, bytes]) -> bytes:
     return buf.getvalue()
 
 
+def _repin(tool: str, plat: str, archive: bytes) -> None:
+    """Point a registry asset's sha256 pin at a synthetic test archive.
+
+    Real pins live in tools.json and installs fail closed without them, so a
+    test that serves its own bytes must pin those bytes.
+    """
+    binaries._registry()["tools"][tool]["assets"][plat]["sha256"] = hashlib.sha256(
+        archive
+    ).hexdigest()
+
+
 class _FakeResponse:
     def __init__(self, data: bytes):
         self._data = data
@@ -217,6 +228,7 @@ def test_mirror_url_with_query_params_strips_them_from_download_filename(monkeyp
     original_url = asset["url"]
     asset["url"] = tokened_url
     fake_urlopen[tokened_url] = archive
+    _repin("difft", "darwin-aarch64", archive)
     try:
         path = binaries.resolve("difft")
         assert path.exists()
@@ -233,6 +245,7 @@ def test_fetch_extract_and_cache_tar_gz(monkeypatch, fake_urlopen, tmp_path):
     archive = _make_tar_gz({"difft-0.64.0/difft": payload})
     url = "https://github.com/Wilfred/difftastic/releases/download/0.64.0/difft-aarch64-apple-darwin.tar.gz"
     fake_urlopen[url] = archive
+    _repin("difft", "darwin-aarch64", archive)
 
     path = binaries.resolve("difft")
     assert path.exists()
@@ -250,6 +263,7 @@ def test_fetch_extract_zip(monkeypatch, fake_urlopen):
     archive = _make_zip({"scc.exe": payload})
     url = "https://github.com/boyter/scc/releases/download/v3.5.0/scc_Windows_x86_64.zip"
     fake_urlopen[url] = archive
+    _repin("scc", "windows-x86_64", archive)
 
     path = binaries.resolve("scc")
     assert path.exists()
@@ -350,6 +364,7 @@ def test_ensure_tools_partial_failure_proxy_still_starts(monkeypatch):
 
     scc_asset = binaries._registry()["tools"]["scc"]["assets"]["darwin-aarch64"]
     scc_tar = _make_tar_gz({"scc": b"ok"})
+    _repin("scc", "darwin-aarch64", scc_tar)
 
     def selective_urlopen(req, timeout=None):  # noqa: ARG001
         url = req.full_url if hasattr(req, "full_url") else req
@@ -376,3 +391,67 @@ def test_status_reports_every_registered_tool(monkeypatch):
     assert {"difft", "scc", "ast-grep"} <= names
     for r in rows:
         assert r["state"] in ("on-path", "cached", "missing", "unsupported-platform")
+
+
+# ---------- Supply-chain hardening --------------------------------------- #
+
+
+def test_mirror_url_rejects_plaintext_http_mirror(monkeypatch):
+    """A plaintext mirror would let a network attacker swap the executable."""
+    monkeypatch.setenv("HEADROOM_BINARIES_MIRROR", "http://mirror.example.com/gh")
+    with pytest.raises(binaries.BinaryFetchError, match="https"):
+        binaries._mirror_url(
+            "https://github.com/Wilfred/difftastic/releases/download/0.64.0/x.tar.gz"
+        )
+
+
+def test_mirror_url_rejects_non_http_scheme(monkeypatch):
+    monkeypatch.setenv("HEADROOM_BINARIES_MIRROR", "file:///tmp/evil")
+    with pytest.raises(binaries.BinaryFetchError):
+        binaries._mirror_url(
+            "https://github.com/Wilfred/difftastic/releases/download/0.64.0/x.tar.gz"
+        )
+
+
+def test_mirror_url_rejects_mirror_without_host(monkeypatch):
+    monkeypatch.setenv("HEADROOM_BINARIES_MIRROR", "https:///no-host")
+    with pytest.raises(binaries.BinaryFetchError):
+        binaries._mirror_url(
+            "https://github.com/Wilfred/difftastic/releases/download/0.64.0/x.tar.gz"
+        )
+
+
+def test_mirror_url_allows_loopback_http_mirror(monkeypatch):
+    """A loopback mirror has no network attacker to defend against."""
+    monkeypatch.setenv("HEADROOM_BINARIES_MIRROR", "http://127.0.0.1:8080/gh")
+    out = binaries._mirror_url(
+        "https://github.com/Wilfred/difftastic/releases/download/0.64.0/x.tar.gz"
+    )
+    assert out == "http://127.0.0.1:8080/gh/Wilfred/difftastic/releases/download/0.64.0/x.tar.gz"
+
+
+def test_download_url_must_be_https():
+    """Registry URLs are the other side of the same trust boundary."""
+    with pytest.raises(binaries.BinaryFetchError, match="https"):
+        binaries._checked_download_url("http://github.com/Wilfred/difftastic/x.tar.gz")
+
+
+def test_every_fetched_registry_asset_is_sha256_pinned():
+    """An unpinned asset is remote code execution if the download path is compromised."""
+    registry = binaries._registry()
+    unpinned = [
+        f"{tool}/{plat}"
+        for tool, entry in registry["tools"].items()
+        for plat, asset in (entry.get("assets") or {}).items()
+        if not asset.get("sha256")
+    ]
+    assert unpinned == []
+
+
+def test_verify_sha256_rejects_unpinned_asset(tmp_path):
+    """Fail closed: no pin means we cannot vouch for the bytes we are about to exec."""
+    blob = tmp_path / "difft"
+    blob.write_bytes(b"payload")
+    with pytest.raises(binaries.Sha256Mismatch, match="not sha256-pinned"):
+        binaries._verify_sha256(blob, None)
+    assert not blob.exists()

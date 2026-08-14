@@ -222,15 +222,42 @@ def _asset_for_platform(tool: str, plat: PlatformKey) -> dict[str, Any]:
     return asset
 
 
+def _is_loopback_url(parsed: urllib.parse.ParseResult) -> bool:
+    return (parsed.hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
+
+
+def _checked_download_url(url: str) -> str:
+    """Return ``url`` if it is safe to fetch an executable from, else raise.
+
+    Everything downloaded here is chmod'd 0755 and executed, so the transport
+    must authenticate the origin. Plaintext HTTP is only tolerated for a
+    loopback mirror, where there is no network position to attack from.
+    """
+
+    parsed = urllib.parse.urlparse(url)
+    if not parsed.hostname:
+        raise BinaryFetchError(f"binary download URL has no host: {url!r}")
+    if parsed.scheme == "https":
+        return url
+    if parsed.scheme == "http" and _is_loopback_url(parsed):
+        return url
+    raise BinaryFetchError(
+        f"binary downloads must use https (or a loopback http mirror); got {parsed.scheme!r}"
+    )
+
+
 def _mirror_url(url: str) -> str:
     mirror = os.environ.get("HEADROOM_BINARIES_MIRROR")
     if not mirror:
-        return url
-    # Only substitute the github.com host so that paths remain intact.
+        return _checked_download_url(url)
+    # Only substitute the github.com host so that paths remain intact. The
+    # mirror is operator-supplied, so it goes through the same scheme check as
+    # the registry URL it replaces.
+    _checked_download_url(mirror)
     for prefix in ("https://github.com", "https://objects.githubusercontent.com"):
         if url.startswith(prefix):
             return mirror.rstrip("/") + url[len(prefix) :]
-    return url
+    return _checked_download_url(url)
 
 
 # ---------- Download + verify --------------------------------------------- #
@@ -308,11 +335,11 @@ def _sha256_file(path: Path) -> str:
 
 def _verify_sha256(path: Path, expected: str | None) -> None:
     if not expected:
-        # Upstream release not SHA-pinned in registry. HTTPS + the GitHub CDN
-        # is the only integrity check. Log at INFO so verbose runs can see
-        # this state; `doctor` surfaces the same fact via `sha_pinned=False`.
-        logger.info("binary %s downloaded without sha256 pin (HTTPS trust only)", path.name)
-        return
+        # Fail closed. This file is about to be chmod'd 0755 and executed; an
+        # unpinned asset means a compromised release, mirror, or CDN object
+        # would be run without anything ever noticing. Pin it in tools.json.
+        path.unlink(missing_ok=True)
+        raise Sha256Mismatch(f"{path.name} is not sha256-pinned in tools.json; refusing to install")
     got = _sha256_file(path)
     if got.lower() != expected.lower():
         path.unlink(missing_ok=True)
