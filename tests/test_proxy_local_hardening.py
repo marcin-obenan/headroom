@@ -312,3 +312,30 @@ async def test_request_body_reader_stops_after_size_limit() -> None:
         await _read_limited_request_body(request, max_bytes=5)  # type: ignore[arg-type]
 
     assert request.chunks_read == 2
+
+
+def test_local_guard_defers_to_operator_trusted_dashboard_cidrs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The trusted-dashboard CIDR list is opt-in and empty by default. When an
+    # operator does configure it, the blanket local guard must not shadow the
+    # per-route dashboard policy — otherwise the upstream feature is dead.
+    monkeypatch.setenv("HEADROOM_PROXY_TRUSTED_DASHBOARD_CLIENT_CIDRS", "100.90.0.5/32")
+    app = _local_app()
+
+    with TestClient(app, base_url="http://100.82.0.2:8787", client=("100.90.0.5", 12345)) as client:
+        response = client.get("/stats")
+
+    assert response.status_code == 200, response.text
+
+
+def test_local_guard_still_rejects_clients_outside_trusted_dashboard_cidrs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HEADROOM_PROXY_TRUSTED_DASHBOARD_CLIENT_CIDRS", "100.90.0.5/32")
+    app = _local_app()
+
+    with TestClient(app, base_url="http://100.82.0.2:8787", client=("100.90.0.6", 12345)) as client:
+        response = client.get("/stats")
+
+    assert response.status_code == 404

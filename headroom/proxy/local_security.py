@@ -117,6 +117,34 @@ def local_browser_origin_guard_response(
     )
 
 
+def peer_is_operator_trusted(request: Request) -> bool:
+    """Return whether the operator explicitly allow-listed this non-loopback peer.
+
+    Both CIDR lists are opt-in and empty by default, so this changes nothing
+    unless an operator deliberately configured a container gateway
+    (``HEADROOM_PROXY_TRUSTED_GATEWAY_CIDRS``) or a remote dashboard client
+    (``HEADROOM_PROXY_TRUSTED_DASHBOARD_CLIENT_CIDRS``). When they have, the
+    blanket guard defers so the per-route policy (loopback-equivalence,
+    IP-literal Host, same-origin provenance) decides — otherwise this guard
+    would silently shadow those features.
+    """
+
+    from headroom.proxy.forwarded_headers import (
+        load_trusted_dashboard_client_cidrs,
+        load_trusted_gateway_cidrs,
+        peer_is_trusted_gateway,
+        resolve_client_ip,
+    )
+
+    try:
+        cidrs = (*load_trusted_gateway_cidrs(), *load_trusted_dashboard_client_cidrs())
+    except ValueError:
+        return False
+    if not cidrs:
+        return False
+    return peer_is_trusted_gateway(resolve_client_ip(request), cidrs)
+
+
 def local_proxy_guard_response(
     request: Request,
     *,
@@ -128,6 +156,8 @@ def local_proxy_guard_response(
     if not enabled or request.url.path in LOCAL_PUBLIC_PATHS:
         return None
     if not connection_client_is_loopback(request):
+        if peer_is_operator_trusted(request):
+            return None
         return Response(status_code=404)
     return local_browser_origin_guard_response(
         request,

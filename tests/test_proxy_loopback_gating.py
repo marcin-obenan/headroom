@@ -378,11 +378,11 @@ def test_stats_metadata_served_to_trusted_gateway_peer(
         # the peer IP is the container gateway, not loopback.
         return TestClient(app, base_url="http://127.0.0.1", client=(gateway_ip, 54321))
 
-    # Without the allow-list, the gateway peer is untrusted → metadata stripped.
+    # Without the allow-list the gateway peer is untrusted. This fork's local
+    # hardening hides the control plane entirely from non-loopback peers (404)
+    # instead of serving upstream's stripped aggregate payload.
     monkeypatch.delenv("HEADROOM_PROXY_TRUSTED_GATEWAY_CIDRS", raising=False)
-    stripped = _gateway_client().get("/stats").json()
-    assert "recent_requests" not in stripped
-    assert "config" not in stripped
+    assert _gateway_client().get("/stats").status_code == 404
 
     # Allow-list the gateway CIDR → peer trusted → metadata served.
     monkeypatch.setenv("HEADROOM_PROXY_TRUSTED_GATEWAY_CIDRS", "172.18.0.0/16")
@@ -521,15 +521,15 @@ def test_dashboard_client_cidr_rejects_unlisted_clients_and_hostname_hosts(
     monkeypatch.setenv("HEADROOM_PROXY_TRUSTED_DASHBOARD_CLIENT_CIDRS", "100.90.0.5/32")
     app = _make_app()
 
-    unlisted = (
-        TestClient(
-            app,
-            base_url="http://100.82.0.2:8787",
-            client=("100.90.0.6", 12345),
-        )
-        .get("/stats")
-        .json()
-    )
+    # Unlisted peer: this fork's local hardening hides the control plane
+    # outright (404) rather than serving upstream's stripped payload.
+    unlisted = TestClient(
+        app,
+        base_url="http://100.82.0.2:8787",
+        client=("100.90.0.6", 12345),
+    ).get("/stats")
+    assert unlisted.status_code == 404
+
     hostname = (
         TestClient(
             app,
@@ -540,10 +540,9 @@ def test_dashboard_client_cidr_rejects_unlisted_clients_and_hostname_hosts(
         .json()
     )
 
-    for payload in (unlisted, hostname):
-        assert "recent_requests" not in payload
-        assert "request_logs" not in payload
-        assert "config" not in payload
+    assert "recent_requests" not in hostname
+    assert "request_logs" not in hostname
+    assert "config" not in hostname
 
 
 def test_dashboard_client_cidr_only_accepts_forwarded_client_from_trusted_gateway(
@@ -562,18 +561,16 @@ def test_dashboard_client_cidr_only_accepts_forwarded_client_from_trusted_gatewa
         .get("/stats", headers={"x-forwarded-for": "100.90.0.5"})
         .json()
     )
-    forged = (
-        TestClient(
-            app,
-            base_url="http://100.82.0.2:8787",
-            client=("198.51.100.10", 12345),
-        )
-        .get("/stats", headers={"x-forwarded-for": "100.90.0.5"})
-        .json()
-    )
+    # Forged forwarding from an unlisted peer: the local guard hides the
+    # endpoint entirely (404) before the forwarded-header logic is consulted.
+    forged = TestClient(
+        app,
+        base_url="http://100.82.0.2:8787",
+        client=("198.51.100.10", 12345),
+    ).get("/stats", headers={"x-forwarded-for": "100.90.0.5"})
 
     assert "recent_requests" in trusted
-    assert "recent_requests" not in forged
+    assert forged.status_code == 404
 
 
 def test_dashboard_client_cidr_normalizes_ipv4_mapped_ipv6(
