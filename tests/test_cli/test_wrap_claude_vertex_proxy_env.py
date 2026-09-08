@@ -104,18 +104,23 @@ def _invoke_wrap_claude(
     monkeypatch.setattr(wrap_mod, "detect_claude_code_version", lambda *_a, **_k: (2, 1, 196))
     monkeypatch.setattr(wrap_mod.subprocess, "run", fake_run)
 
-    result = runner.invoke(
-        main,
-        [
-            "wrap",
-            "claude",
-            "--no-mcp",
-            "--no-tokensave",
-            "--no-serena",
-            *extra_args,
-        ],
-        env=env,
-    )
+    # `wrap claude` installs its selfheal SessionStart hook into
+    # `Path.cwd()/".claude"/"settings.local.json"`. Invoked from the repo root
+    # that is Headroom's OWN project config, and the fake `shutil.which` above
+    # writes `/usr/bin/claude` into it. Run from a throwaway cwd instead.
+    with runner.isolated_filesystem():
+        result = runner.invoke(
+            main,
+            [
+                "wrap",
+                "claude",
+                "--no-mcp",
+                "--no-tokensave",
+                "--no-serena",
+                *extra_args,
+            ],
+            env=env,
+        )
 
     assert result.exit_code == 0, result.output
     return captured, result.output

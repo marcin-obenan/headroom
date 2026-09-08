@@ -53,3 +53,27 @@ def test_plugin_metadata_points_to_upstream_repo() -> None:
     assert claude["author"]["url"] == expected_repo
     assert claude["homepage"] == expected_repo
     assert claude["repository"] == expected_repo
+
+
+def test_plugin_hooks_survive_headroom_not_being_on_path() -> None:
+    """A bare `headroom` command breaks every session start of a venv install.
+
+    Claude Code and Copilot run hook commands through `/bin/sh` with the
+    launching environment's PATH, which is not the PATH that has headroom on it
+    when it lives in a virtualenv or a pipx shim. The plugin's hooks must
+    therefore resolve the CLI themselves and exit quietly when it is genuinely
+    absent, rather than printing `headroom: command not found` on every startup.
+    """
+    hooks = _load_json("plugins/headroom-agent-hooks/hooks/hooks.json")
+    assert isinstance(hooks, dict)
+    commands = [
+        hook["command"]
+        for entries in hooks["hooks"].values()
+        for entry in entries
+        for hook in entry["hooks"]
+    ]
+    assert commands
+    for command in commands:
+        assert not command.startswith("headroom "), command
+        assert "command -v headroom" in command
+        assert "exit 0" in command

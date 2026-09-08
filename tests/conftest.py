@@ -446,3 +446,46 @@ def sample_request_metrics():
         turns_dropped=0,
         messages_hash="def456",
     )
+
+
+# `wrap claude` resolves its settings target as ``Path.cwd()/".claude"/…``, so a
+# CliRunner test that never leaves the repo root writes the developer's OWN
+# project config — observed rewriting `.claude/settings.local.json` with a
+# SessionStart hook pointing at the fake `/usr/bin/claude` that those tests
+# monkeypatch `shutil.which` to return, which then failed on every subsequent
+# Claude Code session start. Restore whatever the test touched and fail it: the
+# test must chdir into a tmp cwd (or patch the writer) instead.
+#
+# `project-snapshot.json` is excluded because a live Claude Code session's own
+# hooks rewrite it while the suite runs, and restoring it would clobber them.
+_REPO_CLAUDE_DIR = Path(__file__).resolve().parent.parent / ".claude"
+_REPO_CLAUDE_UNGUARDED = frozenset({"project-snapshot.json"})
+
+
+def _snapshot_repo_claude() -> dict[Path, bytes | None]:
+    if not _REPO_CLAUDE_DIR.is_dir():
+        return {}
+    return {
+        path: path.read_bytes()
+        for path in _REPO_CLAUDE_DIR.iterdir()
+        if path.is_file() and path.name not in _REPO_CLAUDE_UNGUARDED
+    }
+
+
+@pytest.fixture(autouse=True)
+def _guard_repo_claude_dir():
+    before = _snapshot_repo_claude()
+    yield
+    after = _snapshot_repo_claude()
+    if after == before:
+        return
+    for path in set(after) - set(before):
+        path.unlink(missing_ok=True)
+    for path, content in before.items():
+        if after.get(path) != content:
+            path.write_bytes(content)
+    touched = sorted(p.name for p in set(before) | set(after) if before.get(p) != after.get(p))
+    pytest.fail(
+        "test wrote the repo's own .claude/ "
+        f"({', '.join(touched)}) — run it in a tmp cwd instead (restored)"
+    )

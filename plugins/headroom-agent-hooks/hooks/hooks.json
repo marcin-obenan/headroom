@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "headroom init hook ensure",
+            "command": "sh -c 'if command -v headroom >/dev/null 2>&1; then exec headroom init hook ensure; fi; for py in \"$HEADROOM_PYTHON\" python3 python; do [ -n \"$py\" ] || continue; command -v \"$py\" >/dev/null 2>&1 || continue; if \"$py\" -c \"import headroom\" >/dev/null 2>&1; then exec \"$py\" -m headroom.cli init hook ensure; fi; done; exit 0'",
             "timeout": 15
           }
         ]
@@ -19,7 +19,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "headroom init hook ensure",
+            "command": "sh -c 'if command -v headroom >/dev/null 2>&1; then exec headroom init hook ensure; fi; for py in \"$HEADROOM_PYTHON\" python3 python; do [ -n \"$py\" ] || continue; command -v \"$py\" >/dev/null 2>&1 || continue; if \"$py\" -c \"import headroom\" >/dev/null 2>&1; then exec \"$py\" -m headroom.cli init hook ensure; fi; done; exit 0'",
             "timeout": 15
           }
         ]
