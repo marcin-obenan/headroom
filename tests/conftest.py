@@ -7,6 +7,7 @@ import os
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
 import json
+import sys
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime
@@ -40,11 +41,15 @@ def _skip_proxy_dependency_gate_unless_exercised(
 
 
 @pytest.fixture(autouse=True)
-def _scrub_developer_headroom_env(monkeypatch):
+def _scrub_developer_headroom_env(monkeypatch, tmp_path):
     for key in list(os.environ):
         if key.startswith("HEADROOM_"):
             monkeypatch.delenv(key, raising=False)
     monkeypatch.delenv("ANTHROPIC_CUSTOM_HEADERS", raising=False)
+    # Clearing HEADROOM_* alone leaves file-backed settings active. Give every
+    # test its own store so proxy/CLI startup cannot load developer settings and
+    # saves cannot rewrite them. Tests of path precedence can override this.
+    monkeypatch.setenv("HEADROOM_SETTINGS_PATH", str(tmp_path / "headroom-settings.json"))
 
 
 # The scrub above deletes every HEADROOM_* var — which includes HEADROOM_BEACON,
@@ -156,6 +161,38 @@ def pytest_runtest_call(item):
 
 
 @pytest.fixture(autouse=True)
+def _null_binary_pins():
+    """Null the tools.json SHA-256 pins during tests.
+
+    Installer tests fetch small mock archives, whose digests can't match the
+    real published pins. Nulling the pins lets those download/extract mechanics
+    tests run (verification then falls back to HTTPS trust); the tests that
+    specifically exercise verification set their own pin explicitly. Production
+    keeps the real pins (this fixture is test-only) and the tools-hash-refresh
+    CI gate guarantees they stay correct.
+    """
+    try:
+        from headroom import binaries
+    except Exception:
+        # Lean CI environments (e.g. the native-installer jobs) omit heavy deps
+        # such as opentelemetry that importing `binaries` pulls in. There are no
+        # tool pins to null there, so skip cleanly rather than erroring at setup.
+        yield
+        return
+
+    saved = [
+        (asset, asset.get("sha256"))
+        for tool in binaries._registry().get("tools", {}).values()
+        for asset in tool.get("assets", {}).values()
+    ]
+    for asset, _original in saved:
+        asset["sha256"] = None
+    yield
+    for asset, original in saved:
+        asset["sha256"] = original
+
+
+@pytest.fixture(autouse=True)
 def _reset_headroom_logger_propagation():
     """Keep `headroom.*` log records flowing to pytest's caplog handler.
 
@@ -184,9 +221,7 @@ def _reset_headroom_logger_propagation():
             logger = _logging.getLogger(_name)
             # Drop file handlers left by proxy startup; they keep logs off
             # the root/caplog path even after propagate is re-enabled.
-            logger.handlers = [
-                h for h in logger.handlers if not isinstance(h, RotatingFileHandler)
-            ]
+            logger.handlers = [h for h in logger.handlers if not isinstance(h, RotatingFileHandler)]
             logger.disabled = False
             # The benchmark also raises the level to CRITICAL; children
             # inherit it (effective level), so a WARNING would be filtered
@@ -200,6 +235,47 @@ def _reset_headroom_logger_propagation():
 # Port 8787 is the operator's live Headroom session proxy on this machine.
 # Tests must never SIGTERM it — see docs/plans/issue-79-composer-handoff.md.
 _SESSION_PROXY_PORT = int(os.environ.get("HEADROOM_LOCAL_PROXY_PORT", "8787"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_tokenizer_registry():
+    """Keep one test's resolved tokenizers from changing another test's token counts.
+
+    ``TokenizerRegistry`` is a singleton whose ``_cache`` / ``_tokenizers`` /
+    ``_factories`` are CLASS attributes, so anything a test resolves or registers
+    outlives it. That is invisible until a later test's behaviour depends on the
+    exact token count of a payload: ``test_providers/test_universal.py::
+    TestOpenAICompatibleProvider::test_get_token_counter`` resolves a real
+    tokenizer for ``llama-3-8b``, and the read-maturation handler tests further
+    down the run then counted with it instead of the estimator and never matured
+    the held Read. Order-dependent, green in isolation, red in a full run.
+
+    Restores the exact pre-test contents rather than clearing, so a test that
+    deliberately seeds the registry still sees its own entries.
+    """
+    from headroom.tokenizers.registry import TokenizerRegistry
+
+    registry = TokenizerRegistry()
+    before = (
+        dict(registry._cache),
+        dict(registry._tokenizers),
+        dict(registry._factories),
+    )
+    yield
+    for attr, snapshot in zip(("_cache", "_tokenizers", "_factories"), before, strict=True):
+        live = getattr(registry, attr)
+        live.clear()
+        live.update(snapshot)
+
+    # The HuggingFace backend memoises loads (and load FAILURES) in a module-level
+    # ``lru_cache``, which the registry snapshot above cannot reach. Reached via
+    # ``sys.modules`` rather than an import: the backend is lazily imported on
+    # purpose, and importing it here would defeat the tests asserting exactly
+    # that (``test_proxy_provider_runtime_loaders_cache_backend_types``).
+    hf = sys.modules.get("headroom.tokenizers.huggingface")
+    loader = getattr(hf, "_load_tokenizer", None) if hf is not None else None
+    if loader is not None:
+        loader.cache_clear()
 
 
 @pytest.fixture(autouse=True)

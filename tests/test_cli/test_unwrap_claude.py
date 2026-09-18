@@ -22,6 +22,21 @@ def _no_persistent_manifest(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(wrap_cli, "_find_persistent_manifest", lambda _port: None)
 
 
+@pytest.fixture(autouse=True)
+def _throwaway_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep `unwrap`'s project-local writes out of Headroom's own `.claude/`.
+
+    `wrap`/`unwrap` resolve their project settings as ``Path.cwd()/".claude"``,
+    so a test left at the repo root rewrites the developer's real config (the
+    `_guard_repo_claude_dir` fixture in `tests/conftest.py` fails the test when
+    it does). A sibling of `tmp_path` keeps this clear of any test that also
+    uses `tmp_path` as a fake HOME.
+    """
+    cwd = tmp_path / "cwd"
+    cwd.mkdir(exist_ok=True)
+    monkeypatch.chdir(cwd)
+
+
 def test_remove_claude_managed_hooks_preserves_unrelated_hooks(tmp_path: Path) -> None:
     settings = tmp_path / "settings.json"
     settings.write_text(
@@ -243,18 +258,24 @@ def test_unwrap_claude_restores_all_base_url_modes(runner: CliRunner) -> None:
             "foundry_mode": False,
             "vertex_mode": False,
             "settings_path": settings_path,
+            # unwrap is the user asking for their settings back, so it drops
+            # every wrap session's ownership claim instead of deferring to a
+            # live sibling and silently doing nothing (#3205).
+            "force": True,
         },
         {
             "previous": None,
             "foundry_mode": True,
             "vertex_mode": False,
             "settings_path": settings_path,
+            "force": True,
         },
         {
             "previous": None,
             "foundry_mode": False,
             "vertex_mode": True,
             "settings_path": settings_path,
+            "force": True,
         },
     ]
 

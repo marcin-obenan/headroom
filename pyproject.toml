@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "headroom-ai"
-version = "0.35.0"
+version = "0.37.0"
 description = "The Context Optimization Layer for LLM Applications - Cut costs by 50-90%"
 readme = "README.md"
 license = "Apache-2.0"
@@ -49,12 +49,12 @@ dependencies = [
     # Core: lightweight compression (SmartCrusher, ContentRouter, CCR, TOIN)
     "tiktoken>=0.5.0",            # Tokenizer for all compressors
     "pydantic>=2.0.0",            # Config and data models
-    # litellm's own metadata pins requires-python <3.14, and headroom only uses it for
-    # model registry / pricing / non-core providers — all lazily imported and
-    # ImportError-guarded. Marking it 3.14-optional lets headroom install on Python 3.14
-    # (core compression + the Anthropic proxy path never import litellm). See GH #956.
-    # >=1.86.2 floor remediates CVE-2026-42271.
-    "litellm>=1.86.2,<2.0; python_version < '3.14'",  # model registry, pricing, providers (lazy)
+    # Model registry, pricing and non-core providers; all lazily imported and
+    # ImportError-guarded. 1.96.2 is the first litellm with prebuilt wheels for
+    # Python 3.10-3.14 on Linux, macOS and Windows: older releases either reject
+    # Python 3.14 (GH #956) or fall back to a Rust source build. The floor also
+    # stays above CVE-2026-42271 (fixed in 1.86.2).
+    "litellm>=1.96.2,<2.0",
     "click>=8.3.3",               # CLI framework; PYSEC-2026-2132 fix (command injection in click.edit())
     "rich>=13.0.0",               # Rich terminal output
     "opentelemetry-api>=1.24.0",  # Safe no-op OTEL API for instrumentation
@@ -98,7 +98,10 @@ proxy = [
     "onnxruntime>=1.24.0; python_version>='3.11'",
     "onnxruntime>=1.16.0,<1.24.0; python_version<'3.11'",
     "transformers>=5.5.0,<6.0",   # Tokenizer only (for Kompress)
-    "watchdog>=4.0.0",            # File watcher for live code graph reindexing (--code-graph)
+    # File watcher for live code graph reindexing (--code-graph). watchdog 6.0.0
+    # publishes no macOS wheel for Python 3.14, so installing it there needs a C
+    # compiler. The watcher is optional and skips itself when watchdog is absent.
+    "watchdog>=4.0.0; sys_platform != 'darwin' or python_version < '3.14'",
     "sqlite-vec>=0.1.6",          # Vector index for memory (--memory). Lightweight, no torch.
 ]
 # Production ASGI/WSGI server — Unix-only (gunicorn does not support Windows).
@@ -140,7 +143,7 @@ ml = [
 # [memory]) fail on any machine without a compiler — see #1368.
 memory = [
     "sqlite-vec>=0.1.6",
-    "sentence-transformers>=2.2.0,<6.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    "sentence-transformers>=2.2.0,<7.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
 ]
 # Optional HNSW vector backend. Needs a C++ toolchain to build hnswlib, so it is
 # kept out of [memory] and [all]; opt in with `pip install headroom-ai[vector]`
@@ -221,6 +224,14 @@ langchain = [
     "langchain-core>=1.3.3,<4.0",
     "langchain-openai>=1.1.14,<2.0",
 ]
+# LangGraph integration (headroom.integrations.langchain.langgraph)
+# LangGraph ships its own langchain-core pin, so this only adds langgraph itself
+# on top of the langchain extra.
+langgraph = [
+    "langchain-core>=1.3.3,<4.0",
+    "langchain-openai>=1.1.14,<2.0",
+    "langgraph>=1.0,<2.0",
+]
 # Agno agent framework integration
 agno = [
     "agno>=1.0.0",
@@ -231,7 +242,7 @@ strands = [
 ]
 # CrewAI agent framework integration
 crewai = [
-    "crewai>=1.0",
+    "crewai>=1.15.21",
 ]
 # AutoGen agent framework integration
 autogen = [
@@ -254,13 +265,13 @@ voice = [
 # Voice training (includes voice deps + training extras)
 voice-train = [
     "headroom-ai[voice]",
-    "datasets>=2.14.0",
+    "datasets>=5.0.1",
     "accelerate>=0.20.0",
 ]
 # Evaluation framework
 evals = [
-    "datasets>=2.14.0",
-    "sentence-transformers>=2.2.0,<6.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+    "datasets>=5.0.1",
+    "sentence-transformers>=2.2.0,<7.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     "numpy>=1.24.0",
     "scikit-learn>=1.3.0",
     "anthropic>=0.18.0",
@@ -292,25 +303,12 @@ dev = [
     "pytest>=9.0.3",
     "pytest-cov>=4.0.0",
     "pytest-asyncio>=0.21.0",
-    "ruff==0.15.22",
+    "ruff==0.16.7",
     "mypy>=1.0.0",
     "pre-commit>=3.0.0",
     "openai>=1.0.0",
     "anthropic>=0.18.0",
-    "litellm>=1.86.2,<2.0; python_version < '3.14'",  # see core deps note (GH #956)
-    # Security floors for transitive packages present in the full lockfile.
-    "cryptography>=46.0.5",
-    "gitpython>=3.1.50",
-    "langchain-core>=1.3.3",
-    "langsmith>=0.8.0",
-    "lxml>=6.1.0",
-    "lxml-html-clean>=0.4.4",
-    "orjson>=3.11.6",
-    "pillow>=12.2.0",
-    "protobuf>=6.33.5",
-    "pyjwt>=2.12.0",
-    "python-multipart>=0.0.27",
-    "urllib3>=2.7.0",
+    "litellm>=1.96.2,<2.0",  # see core deps note
     "fastapi>=0.100.0",
     "uvicorn>=0.23.0,<1.0",
     "httpx[http2]>=0.24.0",
@@ -321,7 +319,7 @@ dev = [
     "langchain-ollama>=0.2.0",
     "hnswlib>=0.8.0",
     "sqlite-vec>=0.1.6",
-    "sentence-transformers>=2.2.0,<6.0",
+    "sentence-transformers>=2.2.0,<7.0",
     "numpy>=1.24.0",
     "openpyxl>=3.1.0",  # exercises spreadsheet_ingest (.xlsx) in the test suite
     "respx>=0.20.0",    # HTTP mock transport for passthrough handler tests
@@ -360,17 +358,18 @@ sandbox = [
 
 [project.scripts]
 headroom = "headroom.cli:main"
+headroom-cache-ttl = "headroom.cache.ttl_estimator:main"
 
 [project.urls]
-Homepage = "https://headroom-docs.vercel.app"
-Documentation = "https://headroom-docs.vercel.app/docs"
-Repository = "https://github.com/chopratejas/headroom"
-Issues = "https://github.com/chopratejas/headroom/issues"
-Changelog = "https://github.com/chopratejas/headroom/blob/main/CHANGELOG.md"
+Homepage = "https://docs.headroomlabs.ai"
+Documentation = "https://docs.headroomlabs.ai/docs"
+Repository = "https://github.com/headroomlabs-ai/headroom"
+Issues = "https://github.com/headroomlabs-ai/headroom/issues"
+Changelog = "https://github.com/headroomlabs-ai/headroom/blob/main/CHANGELOG.md"
 # llms.txt convention (llmstxt.org) — point AI agents / LLM crawlers
 # at the auto-generated docs index so they can resolve install paths
 # and entry points without a follow-up fetch.
-"AI / LLM Index" = "https://headroom-docs.vercel.app/llms.txt"
+"AI / LLM Index" = "https://docs.headroomlabs.ai/llms.txt"
 
 # Maturin builds a single wheel containing both the Python source under
 # `headroom/` AND the compiled Rust extension `headroom/_core.so` (cdylib
@@ -388,8 +387,11 @@ constraint-dependencies = [
     "pygments>=2.20.0",
     # GHSA-4xgf-cpjx-pc3j (Medium) — transitive via mcp; fix at 2.14.2
     "pydantic-settings>=2.14.2",
-    # GHSA-mv93-w799-cj2w + 4 others (High) — transitive via agno; fix at 3.1.50
-    "gitpython>=3.1.50",
+    # GHSA-hmq2-w58f-27jc, GHSA-jm78-9fvv-mhgr, GHSA-wvpp-8hx9-p66j (High),
+    # GHSA-hh9p-6wh2-4mfc (Medium) + earlier ones — transitive via agno.
+    # 3.1.60 clears every GitPython advisory published to date; the previous
+    # 3.1.58 floor still left PYSEC-2026-3982/3983/3984 open.
+    "gitpython>=3.1.60",
     # GHSA-f4xh-w4cj-qxq8 (High) — transitive via langchain-core; fix at 0.8.18
     "langsmith>=0.9.0",
     # CVE-2026-49825 (High, XSS) — transitive via lxml[html-clean]; fix at 0.4.5
@@ -402,6 +404,21 @@ constraint-dependencies = [
     "aiohttp>=3.14.3",
     # PYSEC-2026-3552/3553/3554 — PKCS#7 and certificate verification fixes
     "cryptography>=50.0.0",
+    # Security floors for transitive packages present in the full lockfile.
+    # Repo-wide here rather than in the `dev` extra: a constraint that only
+    # binds one extra's resolve does not protect an install that omits it.
+    "langchain-core>=1.3.3",
+    "lxml>=6.1.0",
+    "orjson>=3.11.6",
+    "pillow>=12.3.0",
+    "protobuf>=6.33.5",
+    "pyjwt>=2.12.0",
+    "python-multipart>=0.0.27",
+    "urllib3>=2.7.0",
+    # PYSEC-2026-3628 — transitive via httpx[http2]; fix at 4.4.1
+    "h2>=4.4.1",
+    # PYSEC-2025-194 — direct optional dep for ml/relevance/pytorch-mps
+    "torch>=2.13.0",
 ]
 
 # Pin the project's package index to public PyPI. Without this, `uv lock`

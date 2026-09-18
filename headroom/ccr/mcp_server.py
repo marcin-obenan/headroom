@@ -783,7 +783,7 @@ class HeadroomMCPServer:
             result["proxy"] = proxy_status
             result["warning"] = proxy_status["warning"]
 
-        return [TextContent(type="text", text=json.dumps(result, indent=2))]
+        return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
 
     def _record_savings(self, result: dict[str, Any]) -> None:
         """Append a durable savings event for a completed compression."""
@@ -845,15 +845,14 @@ class HeadroomMCPServer:
         result_hash, result_bytes = _log_fingerprint(result)
         result_keys = sorted(result.keys()) if isinstance(result, dict) else []
         logger.info(
-            "event=mcp_retrieve_completed hash=%s result_hash=%s "
-            "result_bytes=%d result_keys=%s",
+            "event=mcp_retrieve_completed hash=%s result_hash=%s result_bytes=%d result_keys=%s",
             hash_key,
             result_hash,
             result_bytes,
             ",".join(str(key) for key in result_keys),
         )
 
-        return [TextContent(type="text", text=json.dumps(result, indent=2))]
+        return [TextContent(type="text", text=json.dumps(result, indent=2, ensure_ascii=False))]
 
     async def _handle_stats(self) -> list[TextContent]:
         """Handle headroom_stats tool call."""
@@ -918,7 +917,7 @@ class HeadroomMCPServer:
                     stats["proxy"] = proxy_status
                     stats["warning"] = proxy_status["warning"]
 
-        return [TextContent(type="text", text=json.dumps(stats, indent=2))]
+        return [TextContent(type="text", text=json.dumps(stats, indent=2, ensure_ascii=False))]
 
     async def _fetch_full_proxy_stats(self) -> dict[str, Any] | None:
         """Fetch full stats from the proxy (includes summary)."""
